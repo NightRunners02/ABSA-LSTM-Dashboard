@@ -332,7 +332,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
 
       {/* Sentiment Overview Table + Model Performance */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden">
+        <section className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_300px]">
           <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -390,7 +390,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
           </div>
         </section>
 
-        <section className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
+        <section className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_300px]">
           <div className="flex items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -468,7 +468,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
       </div>
 
       {/* Classification Results Preview & Recent Reviews */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden">
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_300px]">
         <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">

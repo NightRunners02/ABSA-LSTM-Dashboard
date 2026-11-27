@@ -602,12 +602,12 @@ export function fastPreprocessRow(
           if (spaceIdx !== -1) {
             const p1 = mapped.slice(0, spaceIdx);
             const p2 = mapped.slice(spaceIdx + 1);
-            const r1 = processSingleToken(p1, config);
+            const r1 = processSingleToken(p1, config, true);
             if (r1) {
               finalText = tokenCount === 0 ? r1 : finalText + ' ' + r1;
               tokenCount++;
             }
-            const r2 = processSingleToken(p2, config);
+            const r2 = processSingleToken(p2, config, true);
             if (r2) {
               finalText = tokenCount === 0 ? r2 : finalText + ' ' + r2;
               tokenCount++;
@@ -620,7 +620,7 @@ export function fastPreprocessRow(
         }
       }
 
-      const processed = processSingleToken(tok, config);
+      const processed = processSingleToken(tok, config, config.caseFolding);
       if (processed) {
         finalText = tokenCount === 0 ? processed : finalText + ' ' + processed;
         tokenCount++;
@@ -631,9 +631,13 @@ export function fastPreprocessRow(
   return { finalText, tokenCount };
 }
 
-function processSingleToken(tok: string, config: PreprocessingConfig): string {
+function processSingleToken(
+  tok: string,
+  config: PreprocessingConfig,
+  alreadyLower: boolean
+): string {
   if (!tok) return '';
-  const lower = tok.toLowerCase();
+  const lower = alreadyLower ? tok : tok.toLowerCase();
   if (config.stopwordRemoval) {
     if (tok.length <= 1) return '';
     if (!(config.preserveNegations && NEGATION_WORDS.has(lower))) {

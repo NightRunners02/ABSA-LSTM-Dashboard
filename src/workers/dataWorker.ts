@@ -1031,18 +1031,32 @@ self.onmessage = async (event: MessageEvent) => {
           const aspectCol = getColumnArray(state.mapping.aspect);
           const temp: number[] = [];
 
+          const matchedSentiments = new Set(
+            (state.validationReport?.uniqueSentiments ?? []).filter((s) =>
+              s.toLowerCase().includes(q)
+            )
+          );
+          const matchedAspects = new Set(
+            (state.validationReport?.uniqueAspects ?? []).filter((a) =>
+              a.toLowerCase().includes(q)
+            )
+          );
+
           for (let i = 0; i < state.activeIndices.length; i++) {
             const rIdx = state.activeIndices[i];
-            const com = getCellValue(commentCol, rIdx);
-            const pre = getCellValue(preprocessCol, rIdx);
             const sent = getCellValue(sentimentCol, rIdx);
             const asp = getCellValue(aspectCol, rIdx);
-            if (
-              com.toLowerCase().includes(q) ||
-              pre.toLowerCase().includes(q) ||
-              sent.toLowerCase().includes(q) ||
-              asp.toLowerCase().includes(q)
-            ) {
+            if (matchedSentiments.has(sent) || matchedAspects.has(asp)) {
+              temp.push(rIdx);
+              continue;
+            }
+            const com = getCellValue(commentCol, rIdx);
+            if (com && com.toLowerCase().includes(q)) {
+              temp.push(rIdx);
+              continue;
+            }
+            const pre = getCellValue(preprocessCol, rIdx);
+            if (pre && pre.toLowerCase().includes(q)) {
               temp.push(rIdx);
             }
           }
@@ -1275,6 +1289,7 @@ self.onmessage = async (event: MessageEvent) => {
             const temp: number[] = [];
             let corr = 0;
 
+            const procIsLower = state.preprocessingConfig.caseFolding;
             for (let i = 0; i < store.totalCount; i++) {
               if (targetAspId !== -1 && store.aspectIds[i] !== targetAspId) continue;
               const actId = store.actualLabelIds[i];
@@ -1292,11 +1307,16 @@ self.onmessage = async (event: MessageEvent) => {
 
               if (q) {
                 const pos = store.testPositions[i];
-                const rIdx = state.activeIndices[pos];
-                const rev = getCellValue(commentCol, rIdx);
                 const proc = state.processedTexts[pos] ?? '';
-                if (!rev.toLowerCase().includes(q) && !proc.toLowerCase().includes(q)) {
-                  continue;
+                const procMatches = procIsLower
+                  ? proc.includes(q)
+                  : proc.toLowerCase().includes(q);
+                if (!procMatches) {
+                  const rIdx = state.activeIndices[pos];
+                  const rev = getCellValue(commentCol, rIdx);
+                  if (!rev || !rev.toLowerCase().includes(q)) {
+                    continue;
+                  }
                 }
               }
 

@@ -556,7 +556,7 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
       </div>
 
       {/* Pie Charts + Heatmap */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 [content-visibility:auto] [contain-intrinsic-size:auto_320px]">
         <AspectSharePieCard aspectSharePie={aspectSharePie} chart={chart} />
 
         <SelectedAspectPieCard

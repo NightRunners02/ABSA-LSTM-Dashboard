@@ -294,7 +294,7 @@ export const PreprocessingView: React.FC<PreprocessingViewProps> = React.memo(({
 
       {/* Stage-by-stage Inspector */}
       {inspected && (
-        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6">
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_340px]">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -362,7 +362,7 @@ export const PreprocessingView: React.FC<PreprocessingViewProps> = React.memo(({
       )}
 
       {/* Side-by-Side Comparison Table */}
-      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden">
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_380px]">
         <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">

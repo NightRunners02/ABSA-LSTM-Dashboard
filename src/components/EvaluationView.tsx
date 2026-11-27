@@ -371,7 +371,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
       </div>
 
       {/* 3 Pie Charts */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-6 [content-visibility:auto] [contain-intrinsic-size:auto_280px]">
         <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
           <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
             Distribusi Sentimen Aktual
@@ -479,7 +479,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
       </section>
 
       {/* 2 Performance Line Charts */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6 [content-visibility:auto] [contain-intrinsic-size:auto_320px]">
         <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
           <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
             Grafik Model Performance: Training Accuracy vs Validation Accuracy

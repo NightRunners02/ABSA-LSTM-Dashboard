@@ -1,5 +1,4 @@
-import React, { useCallback, useRef, useState, useTransition } from 'react';
-import * as tf from '@tensorflow/tfjs';
+import React, { Suspense, useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import {
   LayoutDashboard,
   Database,
@@ -29,17 +28,55 @@ import {
   TrainedModelArtifact,
 } from './types/absa';
 import { dataWorkerClient } from './utils/workerClient';
-import { trainAndEvaluateFromPreparedPayload } from './utils/absaModel';
+import { trainWorkerClient } from './utils/trainWorkerClient';
 import { formatNumber, formatPercent } from './utils/formatters';
-import { OverviewDashboard } from './components/OverviewDashboard';
-import { DatasetView } from './components/DatasetView';
-import { PreprocessingView } from './components/PreprocessingView';
-import { ModelingView } from './components/ModelingView';
-import { EvaluationView } from './components/EvaluationView';
-import { AspectAnalysisView } from './components/AspectAnalysisView';
-import { ResultsTableView } from './components/ResultsTableView';
-import { SimulationView } from './components/SimulationView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+
+const loadOverviewDashboard = () =>
+  import('./components/OverviewDashboard').then((m) => ({ default: m.OverviewDashboard }));
+const loadDatasetView = () =>
+  import('./components/DatasetView').then((m) => ({ default: m.DatasetView }));
+const loadPreprocessingView = () =>
+  import('./components/PreprocessingView').then((m) => ({ default: m.PreprocessingView }));
+const loadModelingView = () =>
+  import('./components/ModelingView').then((m) => ({ default: m.ModelingView }));
+const loadEvaluationView = () =>
+  import('./components/EvaluationView').then((m) => ({ default: m.EvaluationView }));
+const loadAspectAnalysisView = () =>
+  import('./components/AspectAnalysisView').then((m) => ({ default: m.AspectAnalysisView }));
+const loadResultsTableView = () =>
+  import('./components/ResultsTableView').then((m) => ({ default: m.ResultsTableView }));
+
+const OverviewDashboard = React.lazy(loadOverviewDashboard);
+const DatasetView = React.lazy(loadDatasetView);
+const PreprocessingView = React.lazy(loadPreprocessingView);
+const ModelingView = React.lazy(loadModelingView);
+const EvaluationView = React.lazy(loadEvaluationView);
+const AspectAnalysisView = React.lazy(loadAspectAnalysisView);
+const ResultsTableView = React.lazy(loadResultsTableView);
+
+const VIEW_PRELOADERS: Partial<Record<NavSection, () => Promise<unknown>>> = {
+  overview: loadOverviewDashboard,
+  dataset: loadDatasetView,
+  preprocessing: loadPreprocessingView,
+  modeling: loadModelingView,
+  evaluation: loadEvaluationView,
+  'aspect-analysis': loadAspectAnalysisView,
+  results: loadResultsTableView,
+};
+
+function preloadView(section: NavSection): void {
+  VIEW_PRELOADERS[section]?.().catch(() => {});
+}
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-8 flex items-center justify-center min-h-[240px]">
+    <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+      <div className="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
+      <span>Memuat tampilan...</span>
+    </div>
+  </div>
+);
 
 const EMPTY_STRINGS: string[] = [];
 
@@ -111,7 +148,6 @@ interface MainViewportProps {
   liveHistory: EpochMetric[];
   elapsedMs: number;
   trainError: string | null;
-  trainedModel: tf.LayersModel | null;
   trainedArtifact: TrainedModelArtifact | null;
   trainingRuns: TrainedModelArtifact[];
   onNavigate: (section: NavSection) => void;
@@ -154,7 +190,6 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
   liveHistory,
   elapsedMs,
   trainError,
-  trainedModel,
   trainedArtifact,
   trainingRuns,
   onNavigate,
@@ -182,108 +217,100 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
   return (
     <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto [contain:layout_style]">
       <ErrorBoundary onReset={goToOverview}>
-        {activeNav === 'overview' && (
-          <OverviewDashboard
-            overview={overviewSummary}
-            report={datasetReport}
-            artifact={trainedArtifact}
-            onNavigate={onNavigate}
-          />
-        )}
+        <Suspense fallback={<ViewLoadingFallback />}>
+          {activeNav === 'overview' && (
+            <OverviewDashboard
+              overview={overviewSummary}
+              report={datasetReport}
+              artifact={trainedArtifact}
+              onNavigate={onNavigate}
+            />
+          )}
 
-        {activeNav === 'dataset' && (
-          <DatasetView
-            meta={csvMeta}
-            report={datasetReport}
-            mapping={mapping}
-            delimiterMode={delimiterMode}
-            isLoading={isParsingCsv}
-            loadingPhase={loadingPhase}
-            loadingProgress={loadingProgress}
-            parseError={parseError}
-            onUploadFile={onUploadFile}
-            onChangeDelimiter={onChangeDelimiter}
-            onUpdateMapping={onUpdateMapping}
-            onCleanMissingRows={onCleanMissingRows}
-            onCleanDuplicates={onCleanDuplicates}
-            onExcludeLabels={onExcludeLabels}
-            onResetDataset={onResetDataset}
-            onProceedToPreprocessing={goToPreprocessing}
-          />
-        )}
+          {activeNav === 'dataset' && (
+            <DatasetView
+              meta={csvMeta}
+              report={datasetReport}
+              mapping={mapping}
+              delimiterMode={delimiterMode}
+              isLoading={isParsingCsv}
+              loadingPhase={loadingPhase}
+              loadingProgress={loadingProgress}
+              parseError={parseError}
+              onUploadFile={onUploadFile}
+              onChangeDelimiter={onChangeDelimiter}
+              onUpdateMapping={onUpdateMapping}
+              onCleanMissingRows={onCleanMissingRows}
+              onCleanDuplicates={onCleanDuplicates}
+              onExcludeLabels={onExcludeLabels}
+              onResetDataset={onResetDataset}
+              onProceedToPreprocessing={goToPreprocessing}
+            />
+          )}
 
-        {activeNav === 'preprocessing' && (
-          <PreprocessingView
-            totalDatasetRows={totalRowsCount}
-            summary={preprocessingSummary}
-            config={preprocessingConfig}
-            isBusy={isUpdatingPreprocess || isParsingCsv}
-            onUpdateConfig={onUpdatePreprocessing}
-            onGoToDataset={goToDataset}
-            onProceedToModeling={goToModeling}
-          />
-        )}
+          {activeNav === 'preprocessing' && (
+            <PreprocessingView
+              totalDatasetRows={totalRowsCount}
+              summary={preprocessingSummary}
+              config={preprocessingConfig}
+              isBusy={isUpdatingPreprocess || isParsingCsv}
+              onUpdateConfig={onUpdatePreprocessing}
+              onGoToDataset={goToDataset}
+              onProceedToModeling={goToModeling}
+            />
+          )}
 
-        {activeNav === 'modeling' && (
-          <ModelingView
-            validRowsCount={datasetReport?.validRows ?? 0}
-            uniqueSentiments={uniqueSentiments}
-            uniqueAspects={uniqueAspects}
-            config={lstmConfig}
-            isTraining={isTraining}
-            trainingPhase={trainingPhase}
-            batchProgress={batchProgress}
-            liveHistory={liveHistory}
-            elapsedMs={elapsedMs}
-            trainError={trainError}
-            trainedArtifact={trainedArtifact}
-            trainingRuns={trainingRuns}
-            onUpdateConfig={onUpdateLstmConfig}
-            onStartTraining={onStartTraining}
-            onStopTraining={onStopTraining}
-            onGoToDataset={goToDataset}
-            onProceedToEvaluation={goToEvaluation}
-          />
-        )}
+          {activeNav === 'modeling' && (
+            <ModelingView
+              validRowsCount={datasetReport?.validRows ?? 0}
+              uniqueSentiments={uniqueSentiments}
+              uniqueAspects={uniqueAspects}
+              config={lstmConfig}
+              isTraining={isTraining}
+              trainingPhase={trainingPhase}
+              batchProgress={batchProgress}
+              liveHistory={liveHistory}
+              elapsedMs={elapsedMs}
+              trainError={trainError}
+              trainedArtifact={trainedArtifact}
+              trainingRuns={trainingRuns}
+              onUpdateConfig={onUpdateLstmConfig}
+              onStartTraining={onStartTraining}
+              onStopTraining={onStopTraining}
+              onGoToDataset={goToDataset}
+              onProceedToEvaluation={goToEvaluation}
+            />
+          )}
 
-        {activeNav === 'evaluation' && (
-          <EvaluationView
-            artifact={trainedArtifact}
-            hasDataset={totalRowsCount > 0}
-            onGoToDataset={goToDataset}
-            onGoToModeling={goToModeling}
-          />
-        )}
+          {activeNav === 'evaluation' && (
+            <EvaluationView
+              artifact={trainedArtifact}
+              hasDataset={totalRowsCount > 0}
+              onGoToDataset={goToDataset}
+              onGoToModeling={goToModeling}
+            />
+          )}
 
-        {activeNav === 'aspect-analysis' && (
-          <AspectAnalysisView
-            overview={overviewSummary}
-            uniqueSentiments={uniqueSentiments}
-            uniqueAspects={uniqueAspects}
-            artifact={trainedArtifact}
-            onGoToDataset={goToDataset}
-            onGoToModeling={goToModeling}
-          />
-        )}
+          {activeNav === 'aspect-analysis' && (
+            <AspectAnalysisView
+              overview={overviewSummary}
+              uniqueSentiments={uniqueSentiments}
+              uniqueAspects={uniqueAspects}
+              artifact={trainedArtifact}
+              onGoToDataset={goToDataset}
+              onGoToModeling={goToModeling}
+            />
+          )}
 
-        {activeNav === 'results' && (
-          <ResultsTableView
-            artifact={trainedArtifact}
-            hasDataset={totalRowsCount > 0}
-            onGoToDataset={goToDataset}
-            onGoToModeling={goToModeling}
-          />
-        )}
-
-        {activeNav === 'simulation' && (
-          <SimulationView
-            model={trainedModel}
-            artifact={trainedArtifact}
-            hasDataset={totalRowsCount > 0}
-            onGoToDataset={goToDataset}
-            onGoToModeling={goToModeling}
-          />
-        )}
+          {activeNav === 'results' && (
+            <ResultsTableView
+              artifact={trainedArtifact}
+              hasDataset={totalRowsCount > 0}
+              onGoToDataset={goToDataset}
+              onGoToModeling={goToModeling}
+            />
+          )}
+        </Suspense>
       </ErrorBoundary>
     </main>
   );
@@ -329,12 +356,42 @@ export default function App() {
   const [liveHistory, setLiveHistory] = useState<EpochMetric[]>([]);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [trainError, setTrainError] = useState<string | null>(null);
-  const [trainedModel, setTrainedModel] = useState<tf.LayersModel | null>(null);
   const [trainedArtifact, setTrainedArtifact] = useState<TrainedModelArtifact | null>(null);
   const [trainingRuns, setTrainingRuns] = useState<TrainedModelArtifact[]>([]);
 
-  const cancelSignalRef = useRef<{ cancelled: boolean }>({ cancelled: false });
   const quickFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Preload remaining tab chunks gently during browser idle time so tab clicks are instant
+  useEffect(() => {
+    let cancelled = false;
+    const prefetchAll = () => {
+      if (cancelled) return;
+      for (const item of NAV_ITEMS) {
+        if (item.id !== 'overview') {
+          preloadView(item.id);
+        }
+      }
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(prefetchAll, { timeout: 2500 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+
+    const timer = window.setTimeout(prefetchAll, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const handleUploadFile = useCallback(
     async (file: File, delim: 'auto' | ',' | ';' | '\t') => {
@@ -368,10 +425,6 @@ export default function App() {
           }));
         }
 
-        setTrainedModel((prevModel) => {
-          if (prevModel) prevModel.dispose();
-          return null;
-        });
         setTrainedArtifact(null);
         setLiveHistory([]);
         setBatchProgress(null);
@@ -492,12 +545,6 @@ export default function App() {
     setLiveHistory([]);
     setBatchProgress(null);
     setElapsedMs(0);
-    cancelSignalRef.current = { cancelled: false };
-
-    setTrainedModel((prevModel) => {
-      if (prevModel) prevModel.dispose();
-      return null;
-    });
 
     try {
       setTrainingPhase('Menyiapkan split & mengonversi sequence di Web Worker...');
@@ -509,12 +556,11 @@ export default function App() {
         maxTrainSamples: lstmConfig.maxTrainSamples,
       });
 
-      const { model, artifact, predLabelIds, predConfidences } =
-        await trainAndEvaluateFromPreparedPayload({
+      const { artifact, predLabelIds, predConfidences } =
+        await trainWorkerClient.trainAndEvaluate({
           prepared,
           config: lstmConfig,
           preprocessingConfig,
-          cancelSignal: cancelSignalRef.current,
           onPhaseChange: (phase) => setTrainingPhase(phase),
           onBatchProgress: (bp) => setBatchProgress(bp),
           onEpochEnd: (metric) => {
@@ -526,7 +572,6 @@ export default function App() {
       setTrainingPhase('Menyimpan indeks hasil klasifikasi ke Web Worker...');
       await dataWorkerClient.setPredictionArrays({ predLabelIds, predConfidences });
 
-      setTrainedModel(model);
       setTrainedArtifact(artifact);
       setTrainingRuns((prev) => [artifact, ...prev]);
     } catch (err) {
@@ -540,7 +585,7 @@ export default function App() {
   }, [lstmConfig, preprocessingConfig]);
 
   const handleStopTraining = useCallback(() => {
-    cancelSignalRef.current.cancelled = true;
+    trainWorkerClient.cancelTraining();
     setTrainingPhase('Menghentikan training setelah batch saat ini selesai...');
   }, []);
 
@@ -548,6 +593,7 @@ export default function App() {
     NAV_ITEMS.find((item) => item.id === pendingNav)?.label ?? 'Dashboard';
 
   const navigateTo = useCallback((section: NavSection) => {
+    preloadView(section);
     setPendingNav(section);
     setMobileMenuOpen(false);
     startNavTransition(() => {
@@ -565,13 +611,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex">
-      {/* Mobile Sidebar Overlay */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 bg-slate-900/45 dark:bg-black/60 z-40 lg:hidden"
-          onClick={() => setMobileMenuOpen(false)}
-        />
-      )}
+      {/* Mobile Sidebar Overlay (kept mounted for lag-free GPU opacity transition) */}
+      <div
+        className={`fixed inset-0 bg-slate-900/45 dark:bg-black/60 z-40 lg:hidden transition-opacity duration-150 ${
+          mobileMenuOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+        aria-hidden={!mobileMenuOpen}
+        onClick={() => setMobileMenuOpen(false)}
+      />
 
       {/* Left Sidebar Navigation (260px) */}
       <aside
@@ -602,6 +649,8 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => navigateTo(item.id)}
+                onMouseEnter={() => preloadView(item.id)}
+                onFocus={() => preloadView(item.id)}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                   isActive
                     ? 'bg-blue-50 dark:bg-blue-600/15 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-500/30'
@@ -744,7 +793,6 @@ export default function App() {
           liveHistory={liveHistory}
           elapsedMs={elapsedMs}
           trainError={trainError}
-          trainedModel={trainedModel}
           trainedArtifact={trainedArtifact}
           trainingRuns={trainingRuns}
           onNavigate={navigateTo}

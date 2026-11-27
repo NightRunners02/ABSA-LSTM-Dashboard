@@ -225,6 +225,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
   prepared: PreparedTrainingPayload;
   config: LstmConfig;
   preprocessingConfig: PreprocessingConfig;
+  isWorker?: boolean;
   onEpochEnd?: (metric: EpochMetric) => void;
   onBatchProgress?: (progress: BatchProgress) => void;
   onPhaseChange?: (phase: string) => void;
@@ -239,11 +240,16 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
     prepared,
     config,
     preprocessingConfig,
+    isWorker = false,
     onEpochEnd,
     onBatchProgress,
     onPhaseChange,
     cancelSignal,
   } = params;
+
+  const yieldToLoop = isWorker
+    ? () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+    : () => tf.nextFrame();
 
   ensureProdMode();
   onPhaseChange?.('Menyiapkan backend TensorFlow.js...');
@@ -293,7 +299,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
   }
 
   onPhaseChange?.('Mengalokasikan tensor training & validasi...');
-  await tf.nextFrame();
+  await yieldToLoop();
 
   const trainTensors = flatToTensors(
     trainSeqFlat,
@@ -361,7 +367,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
         callbacks: {
           onEpochBegin: async (epoch) => {
             currentEpoch = epoch + 1;
-            await tf.nextFrame();
+            await yieldToLoop();
           },
           onBatchEnd: async (batch, logs) => {
             if (cancelSignal?.cancelled) {
@@ -369,7 +375,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
               return;
             }
             const now = performance.now();
-            if (now - lastFrameYield > 120) {
+            if (now - lastFrameYield > 220) {
               lastFrameYield = now;
               onBatchProgress?.({
                 epoch: currentEpoch,
@@ -379,7 +385,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
                 loss: Number(logs?.loss ?? 0),
                 acc: Number(logs?.acc ?? logs?.accuracy ?? 0),
               });
-              await tf.nextFrame();
+              await yieldToLoop();
             }
           },
           onEpochEnd: async (epoch, logs) => {
@@ -432,7 +438,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
             if (cancelSignal?.cancelled) {
               targetModel.stopTraining = true;
             }
-            await tf.nextFrame();
+            await yieldToLoop();
           },
         },
       });
@@ -486,7 +492,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
     onPhaseChange?.(
       `Mengevaluasi model pada ${testSize.toLocaleString('id-ID')} data uji...`
     );
-    await tf.nextFrame();
+    await yieldToLoop();
 
     // Fast chunked prediction via flat Float32Array .data() -> compact TypedArrays
     const chunkSize = 4096;
@@ -536,7 +542,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
       onPhaseChange?.(
         `Mengevaluasi data uji (${end.toLocaleString('id-ID')} / ${testSize.toLocaleString('id-ID')})...`
       );
-      await tf.nextFrame();
+      await yieldToLoop();
     }
 
     const evaluation = buildEvaluationFromTypedArrays({

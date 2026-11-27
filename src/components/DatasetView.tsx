@@ -208,7 +208,7 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
             <div className="max-w-md mx-auto mt-4">
               <div className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-blue-500 transition-all duration-150"
+                  className="h-full bg-blue-500 transition-[width] duration-150"
                   style={{ width: `${Math.max(4, loadingProgress)}%` }}
                 />
               </div>
@@ -514,7 +514,7 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
           </div>
 
           {/* Dataset Preview Table */}
-          <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style]">
+          <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_420px]">
             <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="flex items-center gap-2.5">
                 <FileSpreadsheet className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />

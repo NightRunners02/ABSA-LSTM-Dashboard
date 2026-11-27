@@ -1,0 +1,6 @@
+{
+  "name": "PeduliLindungi ABSA LSTM Dashboard",
+  "description": "Enterprise sentiment analysis dashboard for aspect-based sentiment classification of PeduliLindungi application reviews using Long Short-Term Memory (LSTM) in TensorFlow.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

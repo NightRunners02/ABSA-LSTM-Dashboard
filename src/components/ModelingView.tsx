@@ -60,23 +60,15 @@ const PIPELINE_STEPS = [
 ];
 
 const PipelineStrip = React.memo<{
-  validRowsCount: number;
-  uniqueSentiments: string[];
-  uniqueAspectsCount: number;
-}>(({ validRowsCount, uniqueSentiments, uniqueAspectsCount }) => (
+}>(() => (
   <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
-    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-4">
-      <div>
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Arsitektur Pemodelan ABSA-LSTM (TensorFlow.js)
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          Model mempelajari konteks gabungan antara teks ulasan dan kategori aspek untuk mengklasifikasikan {uniqueSentiments.length} kelas sentimen aktual ({uniqueSentiments.join(', ')}).
-        </p>
-      </div>
-      <div className="text-xs font-mono text-slate-700 dark:text-slate-300 shrink-0">
-        {formatNumber(validRowsCount)} sampel valid · {uniqueAspectsCount} aspek · {uniqueSentiments.length} kelas
-      </div>
+    <div className="mb-4">
+      <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+        Arsitektur Pemodelan ABSA-LSTM (TensorFlow.js)
+      </h2>
+      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+        Alur tahapan arsitektur pemodelan Aspect-Based Sentiment Analysis (ABSA) menggunakan Long Short-Term Memory (LSTM) di browser.
+      </p>
     </div>
 
     <div className="flex flex-wrap items-center gap-2 pt-2">
@@ -762,7 +754,7 @@ const LiveTrainingCharts = React.memo<{
       </h4>
       <div className="h-56 w-full">
         {activeHistory.length > 0 ? (
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
             <LineChart data={activeHistory}>
               <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
               <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
@@ -811,7 +803,7 @@ const LiveTrainingCharts = React.memo<{
       </h4>
       <div className="h-56 w-full">
         {activeHistory.length > 0 ? (
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
             <LineChart data={activeHistory}>
               <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
               <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
@@ -968,11 +960,7 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
 
   return (
     <div className="space-y-6">
-      <PipelineStrip
-        validRowsCount={validRowsCount}
-        uniqueSentiments={uniqueSentiments}
-        uniqueAspectsCount={uniqueAspects.length}
-      />
+      <PipelineStrip />
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         <HyperparameterPanel

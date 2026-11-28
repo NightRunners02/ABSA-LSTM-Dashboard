@@ -87,6 +87,7 @@ class DataWorkerClient {
     report: DatasetValidationReport;
     overview: OverviewSummary;
     preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
   }> {
     return this.call({ type: 'PARSE_CSV', file, delimiter }, onProgress);
   }
@@ -96,6 +97,7 @@ class DataWorkerClient {
     report: DatasetValidationReport;
     overview: OverviewSummary;
     preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
   }> {
     return this.call({ type: 'SET_MAPPING', mapping });
   }
@@ -104,6 +106,7 @@ class DataWorkerClient {
     report: DatasetValidationReport;
     overview: OverviewSummary;
     preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
   }> {
     return this.call({ type: 'CLEAN_MISSING' });
   }
@@ -112,6 +115,7 @@ class DataWorkerClient {
     report: DatasetValidationReport;
     overview: OverviewSummary;
     preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
   }> {
     return this.call({ type: 'CLEAN_DUPLICATES' });
   }
@@ -120,6 +124,7 @@ class DataWorkerClient {
     report: DatasetValidationReport;
     overview: OverviewSummary;
     preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
   }> {
     return this.call({ type: 'EXCLUDE_LABELS', labels });
   }
@@ -128,6 +133,7 @@ class DataWorkerClient {
     report: DatasetValidationReport;
     overview: OverviewSummary;
     preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
   }> {
     return this.call({ type: 'RESET_DATASET' });
   }

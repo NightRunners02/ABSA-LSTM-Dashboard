@@ -378,7 +378,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Proporsi label aktual pada data uji</p>
           <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
               <PieChart>
                 <Pie
                   data={actualPieData}
@@ -413,7 +413,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Proporsi hasil prediksi model LSTM</p>
           <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
               <PieChart>
                 <Pie
                   data={predPieData}
@@ -448,7 +448,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Ketepatan klasifikasi pada testing set</p>
           <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
               <PieChart>
                 <Pie
                   data={correctnessPieData}
@@ -488,7 +488,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
             Perkembangan akurasi pada setiap epoch selama pelatihan LSTM.
           </p>
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
               <LineChart data={history}>
                 <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
                 <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
@@ -534,7 +534,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
             Penurunan nilai categorical cross-entropy loss pada setiap epoch.
           </p>
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
               <LineChart data={history}>
                 <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
                 <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />

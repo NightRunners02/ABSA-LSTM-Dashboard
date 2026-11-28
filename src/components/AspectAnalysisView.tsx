@@ -72,7 +72,7 @@ const AspectStackedBarCard = React.memo<AspectStackedBarCardProps>(({
       Perbandingan jumlah ulasan positif dan negatif untuk setiap aspek ({distributionSource === 'predicted' && hasArtifact ? 'Prediksi Testing Set' : 'Dataset Aktual'}).
     </p>
     <div className="h-72 w-full">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
         <BarChart data={stackedData} margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
           <XAxis
@@ -126,7 +126,7 @@ const AspectMetricBarCard = React.memo<AspectMetricBarCardProps>(({
     </p>
     <div className="h-72 w-full">
       {hasArtifact ? (
-        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
           <BarChart data={metricBarData} margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
             <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
             <XAxis
@@ -174,7 +174,7 @@ const AspectSharePieCard = React.memo<AspectSharePieCardProps>(({ aspectSharePie
       Distribusi jumlah ulasan antar aspek
     </p>
     <div className="h-60 w-full">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
         <PieChart>
           <Pie
             data={aspectSharePie}
@@ -241,7 +241,7 @@ const SelectedAspectPieCard = React.memo<SelectedAspectPieCardProps>(({
     </div>
 
     <div className="h-60 w-full">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
         <PieChart>
           <Pie
             data={selectedAspectSentimentPie}

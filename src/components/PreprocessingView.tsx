@@ -265,7 +265,7 @@ export const PreprocessingView: React.FC<PreprocessingViewProps> = React.memo(({
               18 kata yang paling sering muncul pada korpus hasil tokenisasi aktual.
             </p>
             <div className="h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
                 <BarChart
                   data={summary.topVocab.slice(0, 18)}
                   margin={{ top: 8, right: 12, left: 0, bottom: 28 }}

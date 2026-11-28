@@ -28,6 +28,7 @@ interface DatasetViewProps {
   loadingPhase: string;
   loadingProgress: number;
   parseError: string | null;
+  initialPreviewRows?: ReviewRecord[];
   onUploadFile: (file: File, delimiter: 'auto' | ',' | ';' | '\t') => void;
   onChangeDelimiter: (delimiter: 'auto' | ',' | ';' | '\t') => void;
   onUpdateMapping: (mapping: ColumnMapping) => void;
@@ -47,6 +48,7 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
   loadingPhase,
   loadingProgress,
   parseError,
+  initialPreviewRows,
   onUploadFile,
   onChangeDelimiter,
   onUpdateMapping,
@@ -61,9 +63,11 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [pageRows, setPageRows] = useState<ReviewRecord[]>([]);
-  const [totalFiltered, setTotalFiltered] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
+  const [pageRows, setPageRows] = useState<ReviewRecord[]>(initialPreviewRows ?? []);
+  const [totalFiltered, setTotalFiltered] = useState(report?.totalRows ?? 0);
+  const [totalPages, setTotalPages] = useState(
+    report ? Math.max(1, Math.ceil(report.totalRows / 15)) : 1
+  );
   const [selectedLabelsToRemove, setSelectedLabelsToRemove] = useState<string[]>([]);
   const pageSize = 15;
 
@@ -83,6 +87,14 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
       return;
     }
 
+    // Instant zero-delay preview for initial load or page 1 without search
+    if (page === 1 && !debouncedSearch && initialPreviewRows && initialPreviewRows.length > 0) {
+      setPageRows(initialPreviewRows);
+      setTotalFiltered(report.totalRows);
+      setTotalPages(Math.max(1, Math.ceil(report.totalRows / pageSize)));
+      return;
+    }
+
     let cancelled = false;
     dataWorkerClient
       .queryDatasetPage({ page, pageSize, search: debouncedSearch })
@@ -99,7 +111,7 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [report, page, debouncedSearch]);
+  }, [report, page, debouncedSearch, initialPreviewRows]);
 
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;

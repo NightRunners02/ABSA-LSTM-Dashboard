@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState, useTransition } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Database,
@@ -25,15 +25,15 @@ import {
   PreprocessingConfig,
   PreprocessingSummary,
   RawCsvMeta,
+  ReviewRecord,
   TrainedModelArtifact,
 } from './types/absa';
 import { dataWorkerClient } from './utils/workerClient';
 import { trainWorkerClient } from './utils/trainWorkerClient';
 import { formatNumber, formatPercent } from './utils/formatters';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OverviewDashboard } from './components/OverviewDashboard';
 
-const loadOverviewDashboard = () =>
-  import('./components/OverviewDashboard').then((m) => ({ default: m.OverviewDashboard }));
 const loadDatasetView = () =>
   import('./components/DatasetView').then((m) => ({ default: m.DatasetView }));
 const loadPreprocessingView = () =>
@@ -47,7 +47,6 @@ const loadAspectAnalysisView = () =>
 const loadResultsTableView = () =>
   import('./components/ResultsTableView').then((m) => ({ default: m.ResultsTableView }));
 
-const OverviewDashboard = React.lazy(loadOverviewDashboard);
 const DatasetView = React.lazy(loadDatasetView);
 const PreprocessingView = React.lazy(loadPreprocessingView);
 const ModelingView = React.lazy(loadModelingView);
@@ -56,7 +55,7 @@ const AspectAnalysisView = React.lazy(loadAspectAnalysisView);
 const ResultsTableView = React.lazy(loadResultsTableView);
 
 const VIEW_PRELOADERS: Partial<Record<NavSection, () => Promise<unknown>>> = {
-  overview: loadOverviewDashboard,
+  overview: () => Promise.resolve(),
   dataset: loadDatasetView,
   preprocessing: loadPreprocessingView,
   modeling: loadModelingView,
@@ -141,6 +140,7 @@ interface MainViewportProps {
   loadingPhase: string;
   loadingProgress: number;
   parseError: string | null;
+  initialPreviewRows: ReviewRecord[];
   lstmConfig: LstmConfig;
   isTraining: boolean;
   trainingPhase: string;
@@ -183,6 +183,7 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
   loadingPhase,
   loadingProgress,
   parseError,
+  initialPreviewRows,
   lstmConfig,
   isTraining,
   trainingPhase,
@@ -237,6 +238,7 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
               loadingPhase={loadingPhase}
               loadingProgress={loadingProgress}
               parseError={parseError}
+              initialPreviewRows={initialPreviewRows}
               onUploadFile={onUploadFile}
               onChangeDelimiter={onChangeDelimiter}
               onUpdateMapping={onUpdateMapping}
@@ -321,7 +323,7 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('overview');
   const [pendingNav, setPendingNav] = useState<NavSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [, startNavTransition] = useTransition();
+  const [initialPreviewRows, setInitialPreviewRows] = useState<ReviewRecord[]>([]);
 
   // Worker-backed lightweight state (never stores 500k+ row arrays in React state!)
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
@@ -412,6 +414,9 @@ export default function App() {
         setDatasetReport(res.report);
         setOverviewSummary(res.overview);
         setPreprocessingSummary(res.preprocessingSummary);
+        if (res.initialPreviewRows) {
+          setInitialPreviewRows(res.initialPreviewRows);
+        }
 
         // Optimize batch size & stratified sample default automatically for massive datasets
         if (res.report.validRows > 50000) {
@@ -458,6 +463,7 @@ export default function App() {
       setDatasetReport(res.report);
       setOverviewSummary(res.overview);
       setPreprocessingSummary(res.preprocessingSummary);
+      if (res.initialPreviewRows) setInitialPreviewRows(res.initialPreviewRows);
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Gagal memperbarui pemetaan kolom.');
     } finally {
@@ -474,6 +480,7 @@ export default function App() {
       setDatasetReport(res.report);
       setOverviewSummary(res.overview);
       setPreprocessingSummary(res.preprocessingSummary);
+      if (res.initialPreviewRows) setInitialPreviewRows(res.initialPreviewRows);
     } finally {
       setIsParsingCsv(false);
       setLoadingPhase('');
@@ -488,6 +495,7 @@ export default function App() {
       setDatasetReport(res.report);
       setOverviewSummary(res.overview);
       setPreprocessingSummary(res.preprocessingSummary);
+      if (res.initialPreviewRows) setInitialPreviewRows(res.initialPreviewRows);
     } finally {
       setIsParsingCsv(false);
       setLoadingPhase('');
@@ -502,6 +510,7 @@ export default function App() {
       setDatasetReport(res.report);
       setOverviewSummary(res.overview);
       setPreprocessingSummary(res.preprocessingSummary);
+      if (res.initialPreviewRows) setInitialPreviewRows(res.initialPreviewRows);
     } finally {
       setIsParsingCsv(false);
       setLoadingPhase('');
@@ -516,6 +525,7 @@ export default function App() {
       setDatasetReport(res.report);
       setOverviewSummary(res.overview);
       setPreprocessingSummary(res.preprocessingSummary);
+      if (res.initialPreviewRows) setInitialPreviewRows(res.initialPreviewRows);
     } finally {
       setIsParsingCsv(false);
       setLoadingPhase('');
@@ -594,11 +604,9 @@ export default function App() {
 
   const navigateTo = useCallback((section: NavSection) => {
     preloadView(section);
-    setPendingNav(section);
     setMobileMenuOpen(false);
-    startNavTransition(() => {
-      setActiveNav(section);
-    });
+    setPendingNav(section);
+    setActiveNav(section);
   }, []);
 
   const goToOverview = useCallback(() => navigateTo('overview'), [navigateTo]);
@@ -786,6 +794,7 @@ export default function App() {
           loadingPhase={loadingPhase}
           loadingProgress={loadingProgress}
           parseError={parseError}
+          initialPreviewRows={initialPreviewRows}
           lstmConfig={lstmConfig}
           isTraining={isTraining}
           trainingPhase={trainingPhase}

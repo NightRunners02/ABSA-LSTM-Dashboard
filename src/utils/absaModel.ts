@@ -375,7 +375,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
               return;
             }
             const now = performance.now();
-            if (now - lastFrameYield > 220) {
+            if (now - lastFrameYield > 600) {
               lastFrameYield = now;
               onBatchProgress?.({
                 epoch: currentEpoch,
@@ -385,7 +385,9 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
                 loss: Number(logs?.loss ?? 0),
                 acc: Number(logs?.acc ?? logs?.accuracy ?? 0),
               });
-              await yieldToLoop();
+              if (!isWorker) {
+                await yieldToLoop();
+              }
             }
           },
           onEpochEnd: async (epoch, logs) => {

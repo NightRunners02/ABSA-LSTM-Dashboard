@@ -46,6 +46,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
 }) => {
   const { isDark } = useTheme();
   const chart = useMemo(() => getChartTheme(isDark), [isDark]);
+  const [chartsReady, setChartsReady] = React.useState(false);
+
+  React.useEffect(() => {
+    const timer = setTimeout(() => setChartsReady(true), 60);
+    return () => clearTimeout(timer);
+  }, []);
 
   const sentimentPieData = useMemo(() => {
     if (!report) return [];
@@ -62,7 +68,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
 
   const aspectStackedData = useMemo(() => {
     if (!report || !overview) return [];
-    return overview.aspectSentimentCounts.map((item) => {
+    return overview.aspectSentimentCounts.slice(0, 10).map((item) => {
       const entry: Record<string, string | number> = {
         aspect: item.aspect,
         total: item.total,
@@ -253,32 +259,38 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
             Distribusi kelas sentimen aktual pada seluruh dataset ({formatNumber(totalReviews)} ulasan).
           </p>
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
-              <PieChart>
-                <Pie
-                  data={sentimentPieData}
-                  dataKey="value"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={50}
-                  outerRadius={82}
-                  paddingAngle={2}
-                  stroke={chart.pieStroke}
-                  strokeWidth={1.5}
-                  isAnimationActive={false}
-                >
-                  {sentimentPieData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
-                  contentStyle={chart.tooltipStyle}
-                />
-                <Legend wrapperStyle={chart.legendStyle} />
-              </PieChart>
-            </ResponsiveContainer>
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <PieChart>
+                  <Pie
+                    data={sentimentPieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={50}
+                    outerRadius={82}
+                    paddingAngle={2}
+                    stroke={chart.pieStroke}
+                    strokeWidth={1.5}
+                    isAnimationActive={false}
+                  >
+                    {sentimentPieData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
+                    contentStyle={chart.tooltipStyle}
+                  />
+                  <Legend wrapperStyle={chart.legendStyle} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat distribusi sentimen...
+              </div>
+            )}
           </div>
         </section>
 
@@ -302,30 +314,36 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
             </button>
           </div>
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
-              <BarChart data={aspectStackedData} margin={{ top: 8, right: 12, left: 0, bottom: 12 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
-                <XAxis
-                  dataKey="aspect"
-                  tick={{ fill: chart.tickFill, fontSize: 11 }}
-                  stroke={chart.axisStroke}
-                />
-                <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-                <Tooltip contentStyle={chart.tooltipStyle} />
-                <Legend wrapperStyle={chart.legendStyle} />
-                {report.uniqueSentiments.map((label) => (
-                  <Bar
-                    key={label}
-                    dataKey={label}
-                    stackId="a"
-                    fill={getSentimentColor(label)}
-                    stroke={!isDark && isNeutralLabel(label) ? '#94A3B8' : undefined}
-                    strokeWidth={!isDark && isNeutralLabel(label) ? 1 : 0}
-                    isAnimationActive={false}
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <BarChart data={aspectStackedData} margin={{ top: 8, right: 12, left: 0, bottom: 12 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
+                  <XAxis
+                    dataKey="aspect"
+                    tick={{ fill: chart.tickFill, fontSize: 11 }}
+                    stroke={chart.axisStroke}
                   />
-                ))}
-              </BarChart>
-            </ResponsiveContainer>
+                  <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+                  <Tooltip contentStyle={chart.tooltipStyle} />
+                  <Legend wrapperStyle={chart.legendStyle} />
+                  {report.uniqueSentiments.map((label) => (
+                    <Bar
+                      key={label}
+                      dataKey={label}
+                      stackId="a"
+                      fill={getSentimentColor(label)}
+                      stroke={!isDark && isNeutralLabel(label) ? '#94A3B8' : undefined}
+                      strokeWidth={!isDark && isNeutralLabel(label) ? 1 : 0}
+                      isAnimationActive={false}
+                    />
+                  ))}
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat aspek sentimen...
+              </div>
+            )}
           </div>
         </section>
       </div>
@@ -388,6 +406,21 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
               </tbody>
             </table>
           </div>
+          {overview.aspectSentimentCounts.length > 10 && (
+            <div className="p-3 bg-slate-50 dark:bg-[#0B1120]/70 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>
+                Menampilkan 10 aspek teratas dari {overview.aspectSentimentCounts.length} aspek.
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('aspect-analysis')}
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium inline-flex items-center gap-1"
+              >
+                <span>Lihat semua aspek</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
+          )}
         </section>
 
         <section className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_300px]">
@@ -414,7 +447,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
 
           <div className="h-60 w-full">
             {artifact && artifact.history.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={80}>
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
                 <LineChart data={artifact.history}>
                   <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
                   <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />

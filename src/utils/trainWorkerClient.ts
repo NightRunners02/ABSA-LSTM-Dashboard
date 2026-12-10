@@ -4,6 +4,7 @@ import {
   LstmConfig,
   PreparedTrainingPayload,
   PreprocessingConfig,
+  SerializedTfModel,
   TrainedModelArtifact,
 } from '../types/absa';
 
@@ -65,6 +66,7 @@ class TrainWorkerClient {
     artifact: TrainedModelArtifact;
     predLabelIds: Uint8Array;
     predConfidences: Float32Array;
+    serializedModel?: SerializedTfModel;
   }> {
     const {
       prepared,
@@ -111,7 +113,7 @@ class TrainWorkerClient {
     const cancelSignal = { cancelled: false };
     this.activeCancelSignal = cancelSignal;
 
-    const { trainAndEvaluateFromPreparedPayload } = await import('./absaModel');
+    const { serializeTfModel, trainAndEvaluateFromPreparedPayload } = await import('./absaModel');
     const res = await trainAndEvaluateFromPreparedPayload({
       prepared: activePrepared,
       config,
@@ -122,11 +124,13 @@ class TrainWorkerClient {
       onBatchProgress,
       onEpochEnd,
     });
+    const serializedModel = await serializeTfModel(res.model);
     res.model.dispose();
     return {
       artifact: res.artifact,
       predLabelIds: res.predLabelIds,
       predConfidences: res.predConfidences,
+      serializedModel,
     };
   }
 
@@ -143,6 +147,7 @@ class TrainWorkerClient {
     artifact: TrainedModelArtifact;
     predLabelIds: Uint8Array;
     predConfidences: Float32Array;
+    serializedModel?: SerializedTfModel;
   } | null> {
     const {
       prepared,

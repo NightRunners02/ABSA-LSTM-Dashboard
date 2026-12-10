@@ -1,5 +1,8 @@
 import * as tf from '@tensorflow/tfjs';
-import { trainAndEvaluateFromPreparedPayload } from '../utils/absaModel';
+import {
+  serializeTfModel,
+  trainAndEvaluateFromPreparedPayload,
+} from '../utils/absaModel';
 import {
   LstmConfig,
   PreparedTrainingPayload,
@@ -86,7 +89,9 @@ self.onmessage = async (event: MessageEvent) => {
           },
         });
 
-      // Dispose GPU model tensors after full test evaluation
+      const serializedModel = await serializeTfModel(model);
+
+      // Dispose GPU model tensors after full test evaluation and weight capture
       model.dispose();
 
       self.postMessage(
@@ -97,10 +102,15 @@ self.onmessage = async (event: MessageEvent) => {
             artifact,
             predLabelIds,
             predConfidences,
+            serializedModel,
           },
         },
         {
-          transfer: [predLabelIds.buffer, predConfidences.buffer],
+          transfer: [
+            predLabelIds.buffer,
+            predConfidences.buffer,
+            serializedModel.weightData,
+          ],
         }
       );
     } catch (err) {

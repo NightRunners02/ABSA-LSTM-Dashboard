@@ -6,10 +6,17 @@ import {
   OptimizerName,
   PreparedTrainingPayload,
   PreprocessingConfig,
+  SerializedTfModel,
   TrainedModelArtifact,
+  TrainingStopReason,
 } from '../types/absa';
 import { buildEvaluationFromTypedArrays } from './metrics';
 import { runPreprocessingPipeline } from './preprocessing';
+import {
+  computeSafeWebglTrainingPlan,
+  getWebglCapabilityInfo,
+  isWebglTextureOrContextError,
+} from './webglGuard';
 
 // Disable expensive debug tensor assertions for significantly faster TF.js training
 let prodModeEnabled = false;
@@ -196,29 +203,83 @@ export function buildAbsaLstmModel(
   return model;
 }
 
-function flatToTensors(
-  seqFlat: Int32Array,
-  aspectIds: Int32Array,
-  labelIds: Int32Array,
-  rows: number,
-  maxSeqLen: number,
-  numClasses: number,
-  aspectConditioning: 'dual_embedding' | 'prefix_token'
-): {
-  inputs: tf.Tensor | tf.Tensor[];
-  labels: tf.Tensor;
-} {
-  const textTensor = tf.tensor2d(seqFlat, [rows, maxSeqLen], 'int32');
-  const yTensor = tf.tidy(() =>
-    tf.oneHot(tf.tensor1d(labelIds, 'int32'), numClasses)
-  );
+/**
+ * Streams compact CPU Int32Array mini-batches into TF.js tensors one batch at a time
+ * so WebGL/CPU never allocates a full 130k-row tensor or exceeds GPU MAX_TEXTURE_SIZE.
+ */
+function createStreamingMiniBatchDataset(params: {
+  seqFlat: Int32Array;
+  aspectIds: Int32Array;
+  labelIds: Int32Array;
+  rowCount: number;
+  maxSeqLen: number;
+  numClasses: number;
+  batchSize: number;
+  aspectConditioning: 'dual_embedding' | 'prefix_token';
+  shuffle: boolean;
+  seedOffset?: number;
+}): tf.data.Dataset<{ xs: tf.Tensor | tf.Tensor[]; ys: tf.Tensor }> {
+  const {
+    seqFlat,
+    aspectIds,
+    labelIds,
+    rowCount,
+    maxSeqLen,
+    numClasses,
+    batchSize,
+    aspectConditioning,
+    shuffle,
+    seedOffset = 1337,
+  } = params;
 
-  if (aspectConditioning === 'dual_embedding') {
-    const aspectTensor = tf.tensor2d(aspectIds, [rows, 1], 'int32');
-    return { inputs: [textTensor, aspectTensor], labels: yTensor };
-  }
+  let epochCounter = 0;
 
-  return { inputs: textTensor, labels: yTensor };
+  return tf.data.generator(function* () {
+    const order = new Int32Array(rowCount);
+    for (let i = 0; i < rowCount; i++) order[i] = i;
+
+    if (shuffle && rowCount > 1) {
+      let s = (seedOffset + epochCounter * 7919) >>> 0;
+      epochCounter++;
+      for (let i = rowCount - 1; i > 0; i--) {
+        s = (1664525 * s + 1013904223) >>> 0;
+        const j = s % (i + 1);
+        const tmp = order[i];
+        order[i] = order[j];
+        order[j] = tmp;
+      }
+    }
+
+    for (let start = 0; start < rowCount; start += batchSize) {
+      const end = Math.min(rowCount, start + batchSize);
+      const count = end - start;
+
+      const batchSeq = new Int32Array(count * maxSeqLen);
+      const batchAsp = new Int32Array(count);
+      const batchLbl = new Int32Array(count);
+
+      for (let i = 0; i < count; i++) {
+        const srcIdx = order[start + i];
+        const srcOff = srcIdx * maxSeqLen;
+        const dstOff = i * maxSeqLen;
+        batchSeq.set(seqFlat.subarray(srcOff, srcOff + maxSeqLen), dstOff);
+        batchAsp[i] = aspectIds[srcIdx];
+        batchLbl[i] = labelIds[srcIdx];
+      }
+
+      const { xs, ys } = tf.tidy(() => {
+        const textTensor = tf.tensor2d(batchSeq, [count, maxSeqLen], 'int32');
+        const yTensor = tf.oneHot(tf.tensor1d(batchLbl, 'int32'), numClasses);
+        if (aspectConditioning === 'dual_embedding') {
+          const aspectTensor = tf.tensor2d(batchAsp, [count, 1], 'int32');
+          return { xs: [textTensor, aspectTensor], ys: yTensor };
+        }
+        return { xs: textTensor, ys: yTensor };
+      });
+
+      yield { xs, ys };
+    }
+  });
 }
 
 export async function trainAndEvaluateFromPreparedPayload(params: {
@@ -252,13 +313,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
     : () => tf.nextFrame();
 
   ensureProdMode();
-  onPhaseChange?.('Menyiapkan backend TensorFlow.js...');
-  try {
-    await tf.ready();
-  } catch {
-    await tf.setBackend('cpu');
-    await tf.ready();
-  }
+  onPhaseChange?.('Memeriksa kapasitas WebGL & menyiapkan backend TensorFlow.js...');
 
   const {
     labels,
@@ -283,6 +338,33 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
     datasetAspectBase,
   } = prepared;
 
+  const webglCap = getWebglCapabilityInfo();
+  const safetyPlan = computeSafeWebglTrainingPlan({
+    capability: webglCap,
+    vocabSize,
+    maxSeqLen,
+    embeddingDim: config.embeddingDim,
+    lstmUnits: config.lstmUnits,
+    requestedBatchSize: config.batchSize,
+    trainSize,
+  });
+
+  if (safetyPlan.preferCpuBackend) {
+    try {
+      await tf.setBackend('cpu');
+      await tf.ready();
+    } catch {
+      await tf.ready();
+    }
+  } else {
+    try {
+      await tf.ready();
+    } catch {
+      await tf.setBackend('cpu');
+      await tf.ready();
+    }
+  }
+
   let classWeight: Record<number, number> | undefined;
   if (config.useClassWeights) {
     const trainLabelCounts = new Array(labels.length).fill(0);
@@ -298,43 +380,32 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
     }
   }
 
-  onPhaseChange?.('Mengalokasikan tensor training & validasi...');
-  await yieldToLoop();
-
-  const trainTensors = flatToTensors(
-    trainSeqFlat,
-    trainAspectIds,
-    trainLabelIds,
-    trainSize,
-    maxSeqLen,
-    labels.length,
-    config.aspectConditioning
-  );
-  const valTensors = flatToTensors(
-    valSeqFlat,
-    valAspectIds,
-    valLabelIds,
-    valSize,
-    maxSeqLen,
-    labels.length,
-    config.aspectConditioning
-  );
-
-  onPhaseChange?.('Menginisialisasi arsitektur ABSA-LSTM...');
-  let model = buildAbsaLstmModel(config, vocabSize, aspects.length, labels.length);
-
   const history: EpochMetric[] = [];
-  const effectiveBatchSize = Math.min(config.batchSize, trainSize);
-  const totalBatches = Math.max(1, Math.ceil(trainSize / effectiveBatchSize));
   let trainStart = performance.now();
-
   let bestEpoch: number | undefined;
   let bestValMetric: number | undefined;
   let earlyStoppedEpoch: number | undefined;
+  let wasManuallyCancelled = false;
 
-  onPhaseChange?.(`Melatih model LSTM (${trainSize.toLocaleString('id-ID')} data latih)...`);
+  const getActiveBatchSize = () =>
+    tf.getBackend() === 'webgl'
+      ? safetyPlan.effectiveBatchSize
+      : Math.max(16, Math.min(config.batchSize, trainSize));
 
-  const runFit = async (targetModel: tf.LayersModel) => {
+  if (safetyPlan.reason) {
+    onPhaseChange?.(safetyPlan.reason);
+    await yieldToLoop();
+  } else {
+    onPhaseChange?.('Menginisialisasi arsitektur ABSA-LSTM...');
+  }
+
+  let model = buildAbsaLstmModel(config, vocabSize, aspects.length, labels.length);
+
+  const runFitStreaming = async (targetModel: tf.LayersModel) => {
+    const activeBatchSize = getActiveBatchSize();
+    const totalBatches = Math.max(1, Math.ceil(trainSize / activeBatchSize));
+    const evalBatch = Math.min(256, activeBatchSize);
+
     let currentEpoch = 0;
     let lastFrameYield = performance.now();
 
@@ -347,6 +418,7 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
     bestEpoch = undefined;
     bestValMetric = undefined;
     earlyStoppedEpoch = undefined;
+    wasManuallyCancelled = false;
 
     const disposeBestWeights = () => {
       if (bestWeights) {
@@ -357,25 +429,55 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
       }
     };
 
+    const trainDataset = createStreamingMiniBatchDataset({
+      seqFlat: trainSeqFlat,
+      aspectIds: trainAspectIds,
+      labelIds: trainLabelIds,
+      rowCount: trainSize,
+      maxSeqLen,
+      numClasses: labels.length,
+      batchSize: activeBatchSize,
+      aspectConditioning: config.aspectConditioning,
+      shuffle: true,
+    });
+
+    const valDataset =
+      valSize > 0
+        ? createStreamingMiniBatchDataset({
+            seqFlat: valSeqFlat,
+            aspectIds: valAspectIds,
+            labelIds: valLabelIds,
+            rowCount: valSize,
+            maxSeqLen,
+            numClasses: labels.length,
+            batchSize: evalBatch,
+            aspectConditioning: config.aspectConditioning,
+            shuffle: false,
+          })
+        : undefined;
+
     try {
-      await targetModel.fit(trainTensors.inputs, trainTensors.labels, {
+      await targetModel.fitDataset(trainDataset, {
         epochs: config.epochs,
-        batchSize: effectiveBatchSize,
-        shuffle: true,
-        validationData: [valTensors.inputs, valTensors.labels],
+        validationData: valDataset,
         classWeight,
         callbacks: {
           onEpochBegin: async (epoch) => {
             currentEpoch = epoch + 1;
+            if (cancelSignal?.cancelled) {
+              wasManuallyCancelled = true;
+              targetModel.stopTraining = true;
+            }
             await yieldToLoop();
           },
           onBatchEnd: async (batch, logs) => {
             if (cancelSignal?.cancelled) {
+              wasManuallyCancelled = true;
               targetModel.stopTraining = true;
               return;
             }
             const now = performance.now();
-            if (now - lastFrameYield > 600) {
+            if (now - lastFrameYield > 450) {
               lastFrameYield = now;
               onBatchProgress?.({
                 epoch: currentEpoch,
@@ -407,37 +509,36 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
             history.push(metric);
             onEpochEnd?.(metric);
 
-            if (config.earlyStopping) {
-              const currentVal = monitorValAcc ? valAcc : valLoss;
-              const improved = monitorValAcc
-                ? currentVal > bestMetric + minDelta
-                : currentVal < bestMetric - minDelta;
+            const currentVal = monitorValAcc ? valAcc : valLoss;
+            const improved = monitorValAcc
+              ? currentVal > bestMetric + minDelta
+              : currentVal < bestMetric - minDelta;
 
-              if (improved) {
-                bestMetric = currentVal;
-                bestEpoch = epoch + 1;
-                bestValMetric = currentVal;
-                waitCount = 0;
-                if (config.restoreBestWeights) {
-                  disposeBestWeights();
-                  bestWeights = targetModel.getWeights().map((w) => w.clone());
-                }
-              } else {
-                waitCount++;
+            if (improved || bestEpoch === undefined) {
+              bestMetric = currentVal;
+              bestEpoch = epoch + 1;
+              bestValMetric = currentVal;
+              waitCount = 0;
+              if (config.restoreBestWeights) {
+                disposeBestWeights();
+                bestWeights = targetModel.getWeights().map((w) => w.clone());
+              }
+            } else if (config.earlyStopping) {
+              waitCount++;
+              onPhaseChange?.(
+                `Melatih LSTM · Stop Val patience ${waitCount}/${patience} (terbaik Epoch ${bestEpoch ?? 1})...`
+              );
+              if (waitCount >= patience && !wasManuallyCancelled) {
+                earlyStoppedEpoch = epoch + 1;
+                targetModel.stopTraining = true;
                 onPhaseChange?.(
-                  `Melatih LSTM · Stop Val patience ${waitCount}/${patience} (terbaik Epoch ${bestEpoch ?? 1})...`
+                  `Stop Val terpicu di Epoch ${earlyStoppedEpoch} (metrik terbaik di Epoch ${bestEpoch ?? earlyStoppedEpoch}).`
                 );
-                if (waitCount >= patience) {
-                  earlyStoppedEpoch = epoch + 1;
-                  targetModel.stopTraining = true;
-                  onPhaseChange?.(
-                    `Stop Val terpicu di Epoch ${earlyStoppedEpoch} (metrik terbaik di Epoch ${bestEpoch ?? earlyStoppedEpoch}).`
-                  );
-                }
               }
             }
 
             if (cancelSignal?.cancelled) {
+              wasManuallyCancelled = true;
               targetModel.stopTraining = true;
             }
             await yieldToLoop();
@@ -445,7 +546,11 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
         },
       });
 
-      if (config.earlyStopping && config.restoreBestWeights && bestWeights) {
+      if (wasManuallyCancelled && history.length === 0) {
+        throw new Error('Pelatihan dihentikan secara manual sebelum Epoch 1 selesai.');
+      }
+
+      if (config.restoreBestWeights && bestWeights) {
         targetModel.setWeights(bestWeights);
       }
     } finally {
@@ -453,54 +558,47 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
     }
   };
 
+  onPhaseChange?.(
+    `Melatih model LSTM (${trainSize.toLocaleString('id-ID')} data latih · backend ${tf.getBackend().toUpperCase()} · batch ${getActiveBatchSize()})...`
+  );
+
   try {
-    try {
-      await runFit(model);
-    } catch (fitErr) {
-      const msg = fitErr instanceof Error ? fitErr.message : String(fitErr);
-      const isWebglError =
-        tf.getBackend() === 'webgl' && /webgl|shader|texture|context|gl/i.test(msg);
+    await runFitStreaming(model);
+  } catch (fitErr) {
+    const isWebglErr =
+      tf.getBackend() === 'webgl' && isWebglTextureOrContextError(fitErr);
 
-      if (!isWebglError) {
-        model.dispose();
-        throw fitErr;
-      }
-
+    if (!isWebglErr) {
       model.dispose();
-      history.length = 0;
-      onPhaseChange?.('WebGL tidak didukung penuh, beralih ke backend CPU...');
-      await tf.setBackend('cpu');
-      await tf.ready();
-      model = buildAbsaLstmModel(config, vocabSize, aspects.length, labels.length);
-      trainStart = performance.now();
-      await runFit(model);
+      throw fitErr;
     }
 
-    const trainingDurationMs = performance.now() - trainStart;
-
-    if (Array.isArray(trainTensors.inputs)) {
-      trainTensors.inputs.forEach((t) => t.dispose());
-    } else {
-      trainTensors.inputs.dispose();
-    }
-    trainTensors.labels.dispose();
-    if (Array.isArray(valTensors.inputs)) {
-      valTensors.inputs.forEach((t) => t.dispose());
-    } else {
-      valTensors.inputs.dispose();
-    }
-    valTensors.labels.dispose();
-
+    model.dispose();
+    history.length = 0;
     onPhaseChange?.(
-      `Mengevaluasi model pada ${testSize.toLocaleString('id-ID')} data uji...`
+      'Batas tekstur WebGL tercapai pada perangkat, otomatis beralih ke backend CPU agar stabil...'
     );
-    await yieldToLoop();
+    await tf.setBackend('cpu');
+    await tf.ready();
+    model = buildAbsaLstmModel(config, vocabSize, aspects.length, labels.length);
+    trainStart = performance.now();
+    await runFitStreaming(model);
+  }
 
-    // Fast chunked prediction via flat Float32Array .data() -> compact TypedArrays
-    const chunkSize = 4096;
-    const numClasses = labels.length;
-    const predLabelIds = new Uint8Array(testSize);
-    const predConfidences = new Float32Array(testSize);
+  const trainingDurationMs = performance.now() - trainStart;
+
+  onPhaseChange?.(
+    `Mengevaluasi model pada ${testSize.toLocaleString('id-ID')} data uji...`
+  );
+  await yieldToLoop();
+
+  const numClasses = labels.length;
+  const predLabelIds = new Uint8Array(testSize);
+  const predConfidences = new Float32Array(testSize);
+
+  const runChunkedEvaluation = async (targetModel: tf.LayersModel) => {
+    const chunkSize = tf.getBackend() === 'webgl' ? safetyPlan.evalChunkSize : 2048;
+    const evalBatchSize = tf.getBackend() === 'webgl' ? safetyPlan.evalBatchSize : 256;
 
     for (let start = 0; start < testSize; start += chunkSize) {
       const end = Math.min(testSize, start + chunkSize);
@@ -515,30 +613,33 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
           ? tf.tensor2d(aspSlice, [count, 1], 'int32')
           : null;
 
-      const predTensor = model.predict(
-        aspChunk ? [textChunk, aspChunk] : textChunk,
-        { batchSize: Math.min(1024, count) }
-      ) as tf.Tensor;
-      const predData = (await predTensor.data()) as Float32Array;
+      let predTensor: tf.Tensor | null = null;
+      try {
+        predTensor = targetModel.predict(
+          aspChunk ? [textChunk, aspChunk] : textChunk,
+          { batchSize: Math.min(evalBatchSize, count) }
+        ) as tf.Tensor;
+        const predData = (await predTensor.data()) as Float32Array;
 
-      predTensor.dispose();
-      textChunk.dispose();
-      aspChunk?.dispose();
-
-      for (let localIdx = 0; localIdx < count; localIdx++) {
-        const globalIdx = start + localIdx;
-        const base = localIdx * numClasses;
-        let bestIdx = 0;
-        let bestProb = -1;
-        for (let cIdx = 0; cIdx < numClasses; cIdx++) {
-          const prob = predData[base + cIdx];
-          if (prob > bestProb) {
-            bestProb = prob;
-            bestIdx = cIdx;
+        for (let localIdx = 0; localIdx < count; localIdx++) {
+          const globalIdx = start + localIdx;
+          const base = localIdx * numClasses;
+          let bestIdx = 0;
+          let bestProb = -1;
+          for (let cIdx = 0; cIdx < numClasses; cIdx++) {
+            const prob = predData[base + cIdx];
+            if (prob > bestProb) {
+              bestProb = prob;
+              bestIdx = cIdx;
+            }
           }
+          predLabelIds[globalIdx] = bestIdx;
+          predConfidences[globalIdx] = bestProb > 0 ? bestProb : 0;
         }
-        predLabelIds[globalIdx] = bestIdx;
-        predConfidences[globalIdx] = bestProb > 0 ? bestProb : 0;
+      } finally {
+        if (predTensor && !predTensor.isDisposed) predTensor.dispose();
+        if (!textChunk.isDisposed) textChunk.dispose();
+        if (aspChunk && !aspChunk.isDisposed) aspChunk.dispose();
       }
 
       onPhaseChange?.(
@@ -546,60 +647,72 @@ export async function trainAndEvaluateFromPreparedPayload(params: {
       );
       await yieldToLoop();
     }
+  };
 
-    const evaluation = buildEvaluationFromTypedArrays({
-      actualLabelIds: testLabelIds,
-      predLabelIds,
-      aspectIds: testAspectIds,
-      predConfidences,
-      labels,
-      aspects,
-      previewTestMeta,
-      datasetAspectBase,
-    });
-
-    const artifact: TrainedModelArtifact = {
-      config,
-      preprocessingConfig,
-      vocabulary,
-      vocabSize,
-      aspectVocab,
-      labels,
-      aspects,
-      history,
-      trainingDurationMs,
-      trainSize,
-      valSize,
-      testSize,
-      trainedAt: new Date().toISOString(),
-      earlyStoppedEpoch,
-      bestEpoch,
-      bestValMetric,
-      evaluation,
-    };
-
-    return { model, artifact, predLabelIds, predConfidences };
-  } catch (err) {
-    if (Array.isArray(trainTensors.inputs)) {
-      trainTensors.inputs.forEach((t) => {
-        if (!t.isDisposed) t.dispose();
-      });
-    } else if (!trainTensors.inputs.isDisposed) {
-      trainTensors.inputs.dispose();
+  try {
+    await runChunkedEvaluation(model);
+  } catch (evalErr) {
+    if (tf.getBackend() === 'webgl' && isWebglTextureOrContextError(evalErr)) {
+      onPhaseChange?.('Evaluasi WebGL gagal, melanjutkan evaluasi di backend CPU...');
+      const savedTopologyAndWeights = await serializeTfModel(model);
+      model.dispose();
+      await tf.setBackend('cpu');
+      await tf.ready();
+      model = await deserializeTfModel(savedTopologyAndWeights);
+      await runChunkedEvaluation(model);
+    } else {
+      throw evalErr;
     }
-    if (!trainTensors.labels.isDisposed) trainTensors.labels.dispose();
-
-    if (Array.isArray(valTensors.inputs)) {
-      valTensors.inputs.forEach((t) => {
-        if (!t.isDisposed) t.dispose();
-      });
-    } else if (!valTensors.inputs.isDisposed) {
-      valTensors.inputs.dispose();
-    }
-    if (!valTensors.labels.isDisposed) valTensors.labels.dispose();
-
-    throw err;
   }
+
+  const evaluation = buildEvaluationFromTypedArrays({
+    actualLabelIds: testLabelIds,
+    predLabelIds,
+    aspectIds: testAspectIds,
+    predConfidences,
+    labels,
+    aspects,
+    previewTestMeta,
+    datasetAspectBase,
+  });
+
+  const lastEpoch = history.length > 0 ? history[history.length - 1].epoch : 0;
+  let stopReason: TrainingStopReason = 'completed';
+  let stopReasonMessage = `Selesai penuh (${lastEpoch}/${config.epochs} epoch).`;
+
+  if (earlyStoppedEpoch !== undefined) {
+    stopReason = 'early_stopped';
+    stopReasonMessage = `Dihentikan oleh Early Stopping pada Epoch ${earlyStoppedEpoch} (bobot terbaik Epoch ${bestEpoch ?? earlyStoppedEpoch}).`;
+  } else if (wasManuallyCancelled || cancelSignal?.cancelled) {
+    stopReason = 'manual_stopped';
+    stopReasonMessage = `Dihentikan Manual oleh pengguna pada Epoch ${lastEpoch}.`;
+  }
+
+  const artifact: TrainedModelArtifact = {
+    config,
+    preprocessingConfig,
+    vocabulary,
+    vocabSize,
+    aspectVocab,
+    labels,
+    aspects,
+    history,
+    trainingDurationMs,
+    trainSize,
+    valSize,
+    testSize,
+    trainedAt: new Date().toISOString(),
+    earlyStoppedEpoch,
+    bestEpoch,
+    lastEpoch,
+    bestValMetric,
+    stopReason,
+    stopReasonMessage,
+    backendUsed: tf.getBackend(),
+    evaluation,
+  };
+
+  return { model, artifact, predLabelIds, predConfidences };
 }
 
 export async function predictSingleReview(params: {
@@ -662,4 +775,58 @@ export async function predictSingleReview(params: {
     textTensor.dispose();
     aspectTensor?.dispose();
   }
+}
+
+export async function serializeTfModel(model: tf.LayersModel): Promise<SerializedTfModel> {
+  let captured: SerializedTfModel | null = null;
+  await model.save(
+    tf.io.withSaveHandler(async (modelArtifacts) => {
+      const rawWeightData = modelArtifacts.weightData;
+      let weightBuffer: ArrayBuffer;
+      if (Array.isArray(rawWeightData)) {
+        const totalBytes = rawWeightData.reduce((sum, buf) => sum + buf.byteLength, 0);
+        const merged = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const buf of rawWeightData) {
+          merged.set(new Uint8Array(buf), offset);
+          offset += buf.byteLength;
+        }
+        weightBuffer = merged.buffer;
+      } else if (rawWeightData instanceof ArrayBuffer) {
+        weightBuffer = rawWeightData.slice(0);
+      } else {
+        weightBuffer = new ArrayBuffer(0);
+      }
+
+      captured = {
+        modelTopology: modelArtifacts.modelTopology ?? {},
+        weightSpecs: (modelArtifacts.weightSpecs ?? []) as unknown[],
+        weightData: weightBuffer,
+      };
+
+      return {
+        modelArtifactsInfo: {
+          dateSaved: new Date(),
+          modelTopologyType: 'JSON',
+        },
+      };
+    })
+  );
+
+  if (!captured) {
+    throw new Error('Gagal mengekstrak bobot model LSTM.');
+  }
+  return captured;
+}
+
+export async function deserializeTfModel(
+  serialized: SerializedTfModel
+): Promise<tf.LayersModel> {
+  await tf.ready();
+  const modelArtifacts: tf.io.ModelArtifacts = {
+    modelTopology: serialized.modelTopology as tf.io.ModelJSON['modelTopology'],
+    weightSpecs: serialized.weightSpecs as tf.io.WeightsManifestEntry[],
+    weightData: serialized.weightData,
+  };
+  return tf.loadLayersModel(tf.io.fromMemory(modelArtifacts));
 }

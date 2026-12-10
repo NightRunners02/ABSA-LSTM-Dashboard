@@ -53,9 +53,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
     return () => clearTimeout(timer);
   }, []);
 
+  const topSentiments = useMemo(
+    () => (report ? report.uniqueSentiments.slice(0, 8) : []),
+    [report]
+  );
+
   const sentimentPieData = useMemo(() => {
     if (!report) return [];
-    return report.uniqueSentiments.map((label) => {
+    return topSentiments.map((label) => {
       const color = getSentimentColor(label);
       return {
         name: label,
@@ -64,7 +69,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
         fill: color,
       };
     });
-  }, [report]);
+  }, [report, topSentiments]);
 
   const aspectStackedData = useMemo(() => {
     if (!report || !overview) return [];
@@ -73,12 +78,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
         aspect: item.aspect,
         total: item.total,
       };
-      for (const l of report.uniqueSentiments) {
+      for (const l of topSentiments) {
         entry[l] = item.counts[l] ?? 0;
       }
       return entry;
     });
-  }, [overview, report]);
+  }, [overview, report, topSentiments]);
 
   const recentClassificationPreview = useMemo(
     () => (artifact ? artifact.evaluation.previewPredictions.slice(0, 6) : []),
@@ -326,7 +331,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
                   <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
                   <Tooltip contentStyle={chart.tooltipStyle} />
                   <Legend wrapperStyle={chart.legendStyle} />
-                  {report.uniqueSentiments.map((label) => (
+                  {topSentiments.map((label) => (
                     <Bar
                       key={label}
                       dataKey={label}
@@ -367,7 +372,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120]/70 text-slate-600 dark:text-slate-400">
                   <th className="py-2.5 px-4">Aspek</th>
                   <th className="py-2.5 px-4 text-right">Ulasan</th>
-                  {report.uniqueSentiments.map((l) => (
+                  {topSentiments.map((l) => (
                     <th key={l} className="py-2.5 px-4 text-right">
                       {l}
                     </th>
@@ -389,7 +394,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
                       <td className="py-2.5 px-4 text-right text-slate-700 dark:text-slate-300">
                         {formatNumber(Number(row.total))}
                       </td>
-                      {report.uniqueSentiments.map((l) => (
+                      {topSentiments.map((l) => (
                         <td
                           key={l}
                           className={`py-2.5 px-4 text-right ${getSentimentTextClass(l)}`}

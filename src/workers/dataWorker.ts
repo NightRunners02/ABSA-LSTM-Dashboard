@@ -57,6 +57,20 @@ interface WorkerState {
   // Query caches so paging through 500k+ rows or 100k+ predictions is O(1) instant
   datasetSearchCache: { key: string; indices: Int32Array } | null;
   predFilterCache: { key: string; indices: Int32Array; correctCount: number } | null;
+  supabaseStreamMeta: {
+    fileName: string;
+    fileSizeBytes: number;
+    detectedDelimiter: string;
+    headers: string[];
+    columns: string[][];
+    expectedRows: number;
+    loadedCount: number;
+    cIdx: number;
+    pIdx: number;
+    sIdx: number;
+    aIdx: number;
+    columnMapping?: Partial<ColumnMapping>;
+  } | null;
 }
 
 const state: WorkerState = {
@@ -93,6 +107,7 @@ const state: WorkerState = {
   predStore: null,
   datasetSearchCache: null,
   predFilterCache: null,
+  supabaseStreamMeta: null,
 };
 
 // Ultra-fast zero-closure 53-bit dual-hash for instant duplicate detection across 500k+ rows
@@ -165,10 +180,10 @@ function recomputeValidationAndOverview(): void {
 
   for (let i = 0; i < n; i++) {
     const rIdx = state.activeIndices[i];
-    const comment = getCellValue(commentCol, rIdx);
-    const preprocess = getCellValue(preprocessCol, rIdx);
-    const sentiment = getCellValue(sentimentCol, rIdx);
-    const aspect = getCellValue(aspectCol, rIdx);
+    const comment = commentCol ? (commentCol[rIdx] ?? '') : '';
+    const preprocess = preprocessCol ? (preprocessCol[rIdx] ?? '') : '';
+    const sentiment = sentimentCol ? (sentimentCol[rIdx] ?? '') : '';
+    const aspect = aspectCol ? (aspectCol[rIdx] ?? '') : '';
 
     let m = 0;
     if (!comment) {
@@ -358,24 +373,27 @@ function recomputePreprocessing(
   let fromComment = 0;
   let lastProgressTs = performance.now();
 
-  // For massive datasets (197k+ rows), sample for top-20 vocabulary frequency so it generates in <10ms
-  const sampleStep = n > 50000 ? 5 : 1;
+  // For massive datasets (197k+ rows), sample for top-20 vocabulary frequency so it generates in <15ms
+  const sampleStep = n > 100000 ? 40 : n > 50000 ? 15 : 1;
 
   for (let i = 0; i < n; i++) {
     const rIdx = state.activeIndices[i];
-    const pre = getCellValue(preprocessCol, rIdx);
-    const com = getCellValue(commentCol, rIdx);
+    const pre = preprocessCol ? (preprocessCol[rIdx] ?? '') : '';
+    const com = commentCol ? (commentCol[rIdx] ?? '') : '';
     const usePre = cfg.inputSource === 'prefer_preprocess' && pre.length > 0;
     const rawText = usePre ? pre : com;
 
     let finalText = rawText;
-    let tokenCount = 1;
+    let tokenCount = 0;
     if (usePre && !cfg.stemming) {
       finalText = cfg.caseFolding ? rawText.toLowerCase() : rawText;
-      tokenCount = 1;
-      const fLen = finalText.length;
-      for (let c = 0; c < fLen; c++) {
-        if (finalText.charCodeAt(c) <= 32) tokenCount++;
+      if (finalText.length > 0) {
+        tokenCount = 1;
+        let sp = finalText.indexOf(' ');
+        while (sp !== -1) {
+          tokenCount++;
+          sp = finalText.indexOf(' ', sp + 1);
+        }
       }
     } else {
       let res = fastPreprocessRow(rawText, cfg, usePre);
@@ -400,7 +418,7 @@ function recomputePreprocessing(
     }
 
     processedTexts[i] = finalText === rawText ? rawText : finalText;
-    tokenCounts[i] = Math.min(65535, tokenCount);
+    tokenCounts[i] = tokenCount > 65535 ? 65535 : tokenCount;
     usedSources[i] = usePre ? 1 : 0;
 
     if (usePre) fromPreprocess++;
@@ -777,6 +795,14 @@ async function handleParseCsv(
   state.datasetSearchCache = null;
   state.predFilterCache = null;
   state.predStore = null;
+  state.predictions = [];
+  state.pendingTestPositions = null;
+  state.pendingTestAspectIds = null;
+  state.pendingTestLabelIds = null;
+  state.pendingLabels = [];
+  state.pendingAspects = [];
+  state.vocabSummary = null;
+  state.processedTexts = [];
 
   self.postMessage({
     id: requestId,
@@ -806,10 +832,11 @@ async function handleParseCsv(
       quoteChar: '"',
       escapeChar: '"',
       skipEmptyLines: 'greedy',
-      chunkSize: 16 * 1024 * 1024, // 16MB streaming chunks for instant 200k-500k+ CSV throughput
+      chunkSize: 20 * 1024 * 1024, // 20MB streaming chunks for maximum 200k-500k+ CSV throughput
       chunk: (results) => {
         const rows = results.data;
         const rowsLen = rows.length;
+        let numCols = headers.length;
         for (let r = 0; r < rowsLen; r++) {
           const row = rows[r];
           if (!parsedHeader) {
@@ -821,18 +848,37 @@ async function handleParseCsv(
               const trimmed = (h ?? '').trim();
               return trimmed.length > 0 ? trimmed : `col_${idx}`;
             });
+            numCols = headers.length;
             columns = headers.map(() => []);
             continue;
           }
 
-          const numCols = headers.length;
           if (row.length !== numCols) {
             malformedRowCount++;
           }
 
-          for (let c = 0; c < numCols; c++) {
-            const cell = row[c];
-            columns[c].push(cell ? cell.trim() : '');
+          if (numCols === 4) {
+            const c0 = row[0];
+            const c1 = row[1];
+            const c2 = row[2];
+            const c3 = row[3];
+            columns[0].push(c0 ? (c0.charCodeAt(0) <= 32 || c0.charCodeAt(c0.length - 1) <= 32 ? c0.trim() : c0) : '');
+            columns[1].push(c1 ? (c1.charCodeAt(0) <= 32 || c1.charCodeAt(c1.length - 1) <= 32 ? c1.trim() : c1) : '');
+            columns[2].push(c2 ? (c2.charCodeAt(0) <= 32 || c2.charCodeAt(c2.length - 1) <= 32 ? c2.trim() : c2) : '');
+            columns[3].push(c3 ? (c3.charCodeAt(0) <= 32 || c3.charCodeAt(c3.length - 1) <= 32 ? c3.trim() : c3) : '');
+          } else {
+            for (let c = 0; c < numCols; c++) {
+              const cell = row[c];
+              if (!cell) {
+                columns[c].push('');
+              } else {
+                columns[c].push(
+                  cell.charCodeAt(0) <= 32 || cell.charCodeAt(cell.length - 1) <= 32
+                    ? cell.trim()
+                    : cell
+                );
+              }
+            }
           }
           totalRows++;
         }
@@ -1176,6 +1222,47 @@ self.onmessage = async (event: MessageEvent) => {
           id,
           type: 'RESULT',
           payload: { rows, totalRows: total, page: safePage, totalPages, inspectSample },
+        });
+        break;
+      }
+
+      case 'GET_SYNC_BATCH': {
+        const { offset = 0, limit = 500 } = msg as {
+          offset: number;
+          limit: number;
+        };
+        const total = state.activeIndices.length;
+        const start = Math.max(0, offset);
+        const end = Math.min(total, start + limit);
+        const commentCol = getColumnArray(state.mapping.comment);
+        const preprocessCol = getColumnArray(state.mapping.preprocess);
+        const sentimentCol = getColumnArray(state.mapping.sentiment);
+        const aspectCol = getColumnArray(state.mapping.aspect);
+
+        const rows: Array<{
+          row_number: number;
+          comment: string;
+          preprocess: string;
+          sentiment: string;
+          aspect: string;
+          is_duplicate: boolean;
+        }> = [];
+        for (let i = start; i < end; i++) {
+          const rIdx = state.activeIndices[i];
+          rows.push({
+            row_number: i + 1,
+            comment: commentCol ? (commentCol[rIdx] ?? '') : '',
+            preprocess: preprocessCol ? (preprocessCol[rIdx] ?? '') : '',
+            sentiment: sentimentCol ? (sentimentCol[rIdx] ?? '') : '',
+            aspect: aspectCol ? (aspectCol[rIdx] ?? '') : '',
+            is_duplicate: state.duplicateFlags[rIdx] === 1,
+          });
+        }
+
+        self.postMessage({
+          id,
+          type: 'RESULT',
+          payload: { rows, totalRows: total, nextOffset: end },
         });
         break;
       }
@@ -1548,6 +1635,429 @@ self.onmessage = async (event: MessageEvent) => {
           type: 'RESULT',
           payload: { csvText, count: exportRows.length },
         });
+        break;
+      }
+
+      case 'LOAD_SUPABASE_ROWS': {
+        const {
+          fileName,
+          fileSizeBytes = 0,
+          detectedDelimiter = ',',
+          headers: rawHeaders,
+          rows: rawRows,
+          columnMapping,
+        } = msg as {
+          fileName: string;
+          fileSizeBytes?: number;
+          detectedDelimiter?: string;
+          headers?: string[];
+          rows: Array<{
+            comment?: string;
+            preprocess?: string;
+            sentiment?: string;
+            aspect?: string;
+          }>;
+          columnMapping?: Partial<ColumnMapping>;
+        };
+
+        state.datasetSearchCache = null;
+        state.predFilterCache = null;
+        state.predStore = null;
+        state.predictions = [];
+        state.pendingTestPositions = null;
+        state.pendingTestAspectIds = null;
+        state.pendingTestLabelIds = null;
+        state.pendingLabels = [];
+        state.pendingAspects = [];
+        state.vocabSummary = null;
+        state.processedTexts = [];
+
+        const headers =
+          rawHeaders && rawHeaders.length >= 4
+            ? rawHeaders
+            : ['comment', 'preprocess', 'sentiment', 'aspect'];
+
+        const totalRows = rawRows.length;
+        const columns: string[][] = headers.map(() => new Array<string>(totalRows));
+
+        // Map known 4 fields cleanly to headers or auto-detected positions
+        const colIdxComment = headers.indexOf(columnMapping?.comment || 'comment');
+        const colIdxPre = headers.indexOf(columnMapping?.preprocess || 'preprocess');
+        const colIdxSent = headers.indexOf(columnMapping?.sentiment || 'sentiment');
+        const colIdxAsp = headers.indexOf(columnMapping?.aspect || 'aspect');
+
+        const cIdx = colIdxComment >= 0 ? colIdxComment : 0;
+        const pIdx = colIdxPre >= 0 ? colIdxPre : headers.length > 1 ? 1 : -1;
+        const sIdx = colIdxSent >= 0 ? colIdxSent : headers.length > 2 ? 2 : -1;
+        const aIdx = colIdxAsp >= 0 ? colIdxAsp : headers.length > 3 ? 3 : -1;
+
+        for (let c = 0; c < headers.length; c++) {
+          if (c !== cIdx && c !== pIdx && c !== sIdx && c !== aIdx) {
+            columns[c].fill('');
+          }
+        }
+
+        for (let i = 0; i < totalRows; i++) {
+          const r = rawRows[i];
+          if (cIdx >= 0) columns[cIdx][i] = r.comment ?? '';
+          if (pIdx >= 0) columns[pIdx][i] = r.preprocess ?? '';
+          if (sIdx >= 0) columns[sIdx][i] = r.sentiment ?? '';
+          if (aIdx >= 0) columns[aIdx][i] = r.aspect ?? '';
+        }
+
+        const detectedMapping = autoDetectColumnMapping(headers);
+        state.meta = {
+          fileName,
+          fileSizeBytes,
+          detectedDelimiter,
+          headers,
+          malformedRowCount: 0,
+        };
+        state.headers = headers;
+        state.columns = columns;
+        state.totalRawRows = totalRows;
+        state.mapping = {
+          comment: columnMapping?.comment && headers.includes(columnMapping.comment)
+            ? columnMapping.comment
+            : detectedMapping.comment || headers[cIdx] || '',
+          preprocess: columnMapping?.preprocess && headers.includes(columnMapping.preprocess)
+            ? columnMapping.preprocess
+            : detectedMapping.preprocess || (pIdx >= 0 ? headers[pIdx] : ''),
+          sentiment: columnMapping?.sentiment && headers.includes(columnMapping.sentiment)
+            ? columnMapping.sentiment
+            : detectedMapping.sentiment || (sIdx >= 0 ? headers[sIdx] : ''),
+          aspect: columnMapping?.aspect && headers.includes(columnMapping.aspect)
+            ? columnMapping.aspect
+            : detectedMapping.aspect || (aIdx >= 0 ? headers[aIdx] : ''),
+        };
+
+        const activeIndices = new Int32Array(totalRows);
+        for (let i = 0; i < totalRows; i++) activeIndices[i] = i;
+        state.activeIndices = activeIndices;
+
+        recomputeValidationAndOverview();
+        recomputePreprocessing(id, false);
+
+        self.postMessage({
+          id,
+          type: 'RESULT',
+          payload: {
+            meta: state.meta,
+            mapping: state.mapping,
+            report: state.validationReport,
+            overview: state.overviewSummary,
+            preprocessingSummary: state.vocabSummary,
+            initialPreviewRows: getInitialPreviewRows(15),
+          },
+        });
+        break;
+      }
+
+      case 'BEGIN_SUPABASE_STREAM': {
+        const {
+          fileName,
+          fileSizeBytes = 0,
+          detectedDelimiter = ',',
+          headers: rawHeaders,
+          expectedRows = 0,
+          columnMapping,
+        } = msg as {
+          fileName: string;
+          fileSizeBytes?: number;
+          detectedDelimiter?: string;
+          headers?: string[];
+          expectedRows?: number;
+          columnMapping?: Partial<ColumnMapping>;
+        };
+
+        state.datasetSearchCache = null;
+        state.predFilterCache = null;
+        state.predStore = null;
+        state.predictions = [];
+        state.pendingTestPositions = null;
+        state.pendingTestAspectIds = null;
+        state.pendingTestLabelIds = null;
+        state.pendingLabels = [];
+        state.pendingAspects = [];
+        state.vocabSummary = null;
+        state.processedTexts = [];
+
+        const headers =
+          rawHeaders && rawHeaders.length >= 4
+            ? rawHeaders
+            : ['comment', 'preprocess', 'sentiment', 'aspect'];
+
+        const preallocLen = Math.max(0, expectedRows);
+        const columns: string[][] = headers.map(() =>
+          preallocLen > 0 ? new Array<string>(preallocLen) : []
+        );
+
+        const colIdxComment = headers.indexOf(columnMapping?.comment || 'comment');
+        const colIdxPre = headers.indexOf(columnMapping?.preprocess || 'preprocess');
+        const colIdxSent = headers.indexOf(columnMapping?.sentiment || 'sentiment');
+        const colIdxAsp = headers.indexOf(columnMapping?.aspect || 'aspect');
+
+        const cIdx = colIdxComment >= 0 ? colIdxComment : 0;
+        const pIdx = colIdxPre >= 0 ? colIdxPre : headers.length > 1 ? 1 : -1;
+        const sIdx = colIdxSent >= 0 ? colIdxSent : headers.length > 2 ? 2 : -1;
+        const aIdx = colIdxAsp >= 0 ? colIdxAsp : headers.length > 3 ? 3 : -1;
+
+        if (preallocLen > 0) {
+          for (let c = 0; c < headers.length; c++) {
+            if (c !== cIdx && c !== pIdx && c !== sIdx && c !== aIdx) {
+              columns[c].fill('');
+            }
+          }
+        }
+
+        state.supabaseStreamMeta = {
+          fileName,
+          fileSizeBytes,
+          detectedDelimiter,
+          headers,
+          columns,
+          expectedRows: preallocLen,
+          loadedCount: 0,
+          cIdx,
+          pIdx,
+          sIdx,
+          aIdx,
+          columnMapping,
+        };
+
+        self.postMessage({ id, type: 'RESULT', payload: { ready: true } });
+        break;
+      }
+
+      case 'PUSH_SUPABASE_ROW_CHUNK': {
+        const stream = state.supabaseStreamMeta;
+        if (!stream) {
+          throw new Error('Stream dataset Supabase belum diinisialisasi.');
+        }
+        const chunk = msg.rows as Array<{
+          row_number?: number;
+          comment?: string;
+          preprocess?: string;
+          sentiment?: string;
+          aspect?: string;
+        }>;
+
+        const { columns, headers, cIdx, pIdx, sIdx, aIdx, expectedRows } = stream;
+        for (let i = 0; i < chunk.length; i++) {
+          const r = chunk[i];
+          const rn = Number(r.row_number ?? 0);
+          if (expectedRows > 0 && rn >= 1 && rn <= expectedRows) {
+            const targetIdx = rn - 1;
+            if (cIdx >= 0) columns[cIdx][targetIdx] = r.comment ?? '';
+            if (pIdx >= 0) columns[pIdx][targetIdx] = r.preprocess ?? '';
+            if (sIdx >= 0) columns[sIdx][targetIdx] = r.sentiment ?? '';
+            if (aIdx >= 0) columns[aIdx][targetIdx] = r.aspect ?? '';
+          } else {
+            const appendIdx = columns[0].length;
+            for (let c = 0; c < headers.length; c++) {
+              if (c === cIdx) columns[c][appendIdx] = r.comment ?? '';
+              else if (c === pIdx) columns[c][appendIdx] = r.preprocess ?? '';
+              else if (c === sIdx) columns[c][appendIdx] = r.sentiment ?? '';
+              else if (c === aIdx) columns[c][appendIdx] = r.aspect ?? '';
+              else columns[c][appendIdx] = '';
+            }
+          }
+          stream.loadedCount++;
+        }
+
+        self.postMessage({
+          id,
+          type: 'RESULT',
+          payload: { loadedCount: stream.loadedCount },
+        });
+        break;
+      }
+
+      case 'FINALIZE_SUPABASE_STREAM': {
+        const stream = state.supabaseStreamMeta;
+        if (!stream) {
+          throw new Error('Stream dataset Supabase tidak ditemukan.');
+        }
+
+        const {
+          fileName,
+          fileSizeBytes,
+          detectedDelimiter,
+          headers,
+          columns,
+          expectedRows,
+          loadedCount,
+          cIdx,
+          pIdx,
+          sIdx,
+          aIdx,
+          columnMapping,
+        } = stream;
+        state.supabaseStreamMeta = null;
+
+        // Compact undefined holes if fewer rows were received than preallocated
+        const actualLen = expectedRows > 0 ? Math.min(expectedRows, loadedCount) : columns[0].length;
+        if (expectedRows > 0 && loadedCount < expectedRows) {
+          const denseIdx: number[] = [];
+          const refCol = columns[cIdx >= 0 ? cIdx : 0];
+          for (let i = 0; i < refCol.length; i++) {
+            if (refCol[i] !== undefined) denseIdx.push(i);
+          }
+          if (denseIdx.length !== expectedRows) {
+            for (let c = 0; c < headers.length; c++) {
+              const compacted = new Array<string>(denseIdx.length);
+              for (let j = 0; j < denseIdx.length; j++) {
+                compacted[j] = columns[c][denseIdx[j]] ?? '';
+              }
+              columns[c] = compacted;
+            }
+          }
+        } else {
+          // Ensure no undefined slots in preallocated columns
+          for (let c = 0; c < headers.length; c++) {
+            const col = columns[c];
+            for (let i = 0; i < col.length; i++) {
+              if (col[i] === undefined) col[i] = '';
+            }
+          }
+        }
+
+        const totalRows = columns[0]?.length ?? actualLen;
+        const detectedMapping = autoDetectColumnMapping(headers);
+        state.meta = {
+          fileName,
+          fileSizeBytes,
+          detectedDelimiter,
+          headers,
+          malformedRowCount: 0,
+        };
+        state.headers = headers;
+        state.columns = columns;
+        state.totalRawRows = totalRows;
+        state.mapping = {
+          comment:
+            columnMapping?.comment && headers.includes(columnMapping.comment)
+              ? columnMapping.comment
+              : detectedMapping.comment || headers[cIdx] || '',
+          preprocess:
+            columnMapping?.preprocess && headers.includes(columnMapping.preprocess)
+              ? columnMapping.preprocess
+              : detectedMapping.preprocess || (pIdx >= 0 ? headers[pIdx] : ''),
+          sentiment:
+            columnMapping?.sentiment && headers.includes(columnMapping.sentiment)
+              ? columnMapping.sentiment
+              : detectedMapping.sentiment || (sIdx >= 0 ? headers[sIdx] : ''),
+          aspect:
+            columnMapping?.aspect && headers.includes(columnMapping.aspect)
+              ? columnMapping.aspect
+              : detectedMapping.aspect || (aIdx >= 0 ? headers[aIdx] : ''),
+        };
+
+        const activeIndices = new Int32Array(totalRows);
+        for (let i = 0; i < totalRows; i++) activeIndices[i] = i;
+        state.activeIndices = activeIndices;
+
+        recomputeValidationAndOverview();
+        recomputePreprocessing(id, true);
+
+        self.postMessage({
+          id,
+          type: 'RESULT',
+          payload: {
+            meta: state.meta,
+            mapping: state.mapping,
+            report: state.validationReport,
+            overview: state.overviewSummary,
+            preprocessingSummary: state.vocabSummary,
+            initialPreviewRows: getInitialPreviewRows(15),
+          },
+        });
+        break;
+      }
+
+      case 'EXPORT_DATASET_CSV': {
+        if (!state.meta || state.headers.length === 0) {
+          throw new Error('Tidak ada dataset aktif untuk diekspor.');
+        }
+
+        const delimiter = state.meta.detectedDelimiter || ',';
+        const escapeCell = (val: string): string => {
+          if (
+            val.includes('"') ||
+            val.includes('\n') ||
+            val.includes('\r') ||
+            val.includes(delimiter)
+          ) {
+            return `"${val.replace(/"/g, '""')}"`;
+          }
+          return val;
+        };
+
+        const numCols = state.headers.length;
+        const n = state.activeIndices.length;
+        const lines: string[] = new Array<string>(n + 1);
+        lines[0] = state.headers.map(escapeCell).join(delimiter);
+
+        for (let i = 0; i < n; i++) {
+          const rIdx = state.activeIndices[i];
+          const cells: string[] = new Array<string>(numCols);
+          for (let c = 0; c < numCols; c++) {
+            cells[c] = escapeCell(state.columns[c][rIdx] ?? '');
+          }
+          lines[i + 1] = cells.join(delimiter);
+        }
+
+        const csvText = lines.join('\r\n');
+        self.postMessage({
+          id,
+          type: 'RESULT',
+          payload: {
+            csvText,
+            rowCount: n,
+            fileName: state.meta.fileName,
+          },
+        });
+        break;
+      }
+
+      case 'CLEAR_PREDICTIONS': {
+        state.predFilterCache = null;
+        state.predStore = null;
+        state.predictions = [];
+        state.pendingTestPositions = null;
+        state.pendingTestAspectIds = null;
+        state.pendingTestLabelIds = null;
+        state.pendingLabels = [];
+        state.pendingAspects = [];
+        self.postMessage({ id, type: 'RESULT', payload: { cleared: true } });
+        break;
+      }
+
+      case 'CLEAR_DATASET': {
+        state.meta = null;
+        state.headers = [];
+        state.columns = [];
+        state.totalRawRows = 0;
+        state.mapping = { comment: '', preprocess: '', sentiment: '', aspect: '' };
+        state.activeIndices = new Int32Array(0);
+        state.duplicateFlags = new Uint8Array(0);
+        state.missingFlags = new Uint8Array(0);
+        state.processedTexts = [];
+        state.tokenCounts = new Uint16Array(0);
+        state.usedSources = new Uint8Array(0);
+        state.vocabSummary = null;
+        state.validationReport = null;
+        state.overviewSummary = null;
+        state.predFilterCache = null;
+        state.datasetSearchCache = null;
+        state.predStore = null;
+        state.predictions = [];
+        state.pendingTestPositions = null;
+        state.pendingTestAspectIds = null;
+        state.pendingTestLabelIds = null;
+        state.pendingLabels = [];
+        state.pendingAspects = [];
+        self.postMessage({ id, type: 'RESULT', payload: { cleared: true } });
         break;
       }
 

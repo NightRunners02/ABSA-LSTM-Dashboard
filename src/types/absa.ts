@@ -101,7 +101,12 @@ export interface ProcessedRowPreview {
 
 export type OptimizerName = 'adam' | 'rmsprop' | 'sgd' | 'adamax';
 
+export type TrainingSpeedPreset = 'super_fast' | 'faster' | 'standard' | 'custom';
+
+export type TrainingStopReason = 'completed' | 'early_stopped' | 'manual_stopped';
+
 export interface LstmConfig {
+  speedPreset?: TrainingSpeedPreset;
   maxWords: number;
   maxSeqLen: number;
   embeddingDim: number;
@@ -202,7 +207,18 @@ export interface EvaluationReport {
   previewPredictions: ClassificationPrediction[];
 }
 
+export interface SerializedTfModel {
+  modelTopology: unknown;
+  weightSpecs: unknown[];
+  weightData: ArrayBuffer;
+}
+
 export interface TrainedModelArtifact {
+  modelName?: string;
+  datasetId?: string | null;
+  datasetVersion?: number;
+  datasetName?: string;
+  datasetDeletedAt?: string | null;
   config: LstmConfig;
   preprocessingConfig: PreprocessingConfig;
   vocabulary: Record<string, number>;
@@ -218,7 +234,11 @@ export interface TrainedModelArtifact {
   trainedAt: string;
   earlyStoppedEpoch?: number;
   bestEpoch?: number;
+  lastEpoch?: number;
   bestValMetric?: number;
+  stopReason?: TrainingStopReason;
+  stopReasonMessage?: string;
+  backendUsed?: string;
   evaluation: EvaluationReport;
 }
 

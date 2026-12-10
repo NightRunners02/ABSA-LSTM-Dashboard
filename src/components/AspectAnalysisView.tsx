@@ -310,11 +310,14 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
   }, [artifact, overview]);
 
   const labels = useMemo(
-    () => (artifact ? artifact.labels : uniqueSentiments),
+    () => (artifact ? artifact.labels : uniqueSentiments).slice(0, 10),
     [artifact, uniqueSentiments]
   );
 
-  const aspectNames = useMemo(() => aspectRows.map((r) => r.aspect), [aspectRows]);
+  const chartAspectRows = useMemo(() => aspectRows.slice(0, 15), [aspectRows]);
+  const tableAspectRows = useMemo(() => aspectRows.slice(0, 30), [aspectRows]);
+
+  const aspectNames = useMemo(() => tableAspectRows.map((r) => r.aspect), [tableAspectRows]);
 
   const activeAspectName = useMemo(
     () =>
@@ -328,7 +331,7 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
 
   const stackedData = useMemo(
     () =>
-      aspectRows.map((row) => {
+      chartAspectRows.map((row) => {
         const counts =
           distributionSource === 'predicted' && hasArtifact
             ? row.predictedCounts
@@ -339,24 +342,24 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
         }
         return entry;
       }),
-    [aspectRows, distributionSource, hasArtifact, labels]
+    [chartAspectRows, distributionSource, hasArtifact, labels]
   );
 
   const metricBarData = useMemo(
     () =>
-      aspectRows.map((row) => ({
+      chartAspectRows.map((row) => ({
         aspect: row.aspect,
         Accuracy: Number((row.accuracy * 100).toFixed(2)),
         Precision: Number((row.precision * 100).toFixed(2)),
         Recall: Number((row.recall * 100).toFixed(2)),
         'F1-Score': Number((row.f1Score * 100).toFixed(2)),
       })),
-    [aspectRows]
+    [chartAspectRows]
   );
 
   const aspectSharePie = useMemo(
     () =>
-      aspectRows.map((row, i) => {
+      chartAspectRows.map((row, i) => {
         const color = ASPECT_PIE_PALETTE[i % ASPECT_PIE_PALETTE.length];
         return {
           name: row.aspect,
@@ -365,7 +368,7 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
           fill: color,
         };
       }),
-    [aspectRows]
+    [chartAspectRows]
   );
 
   const selectedAspectSentimentPie = useMemo(() => {
@@ -487,7 +490,7 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70 text-xs font-mono tabular-nums">
-              {aspectRows.map((row) => {
+              {tableAspectRows.map((row) => {
                 const counts =
                   distributionSource === 'predicted' && artifact
                     ? row.predictedCounts
@@ -535,6 +538,11 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
             </tbody>
           </table>
         </div>
+        {aspectRows.length > 30 && (
+          <div className="px-5 py-2.5 bg-slate-50 dark:bg-[#0B1120]/70 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+            Menampilkan 30 aspek teratas dari {formatNumber(aspectRows.length)} kategori aspek unik.
+          </div>
+        )}
       </section>
 
       {/* Stacked Bar Chart + Evaluation Bar Chart */}
@@ -595,7 +603,7 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
                 </tr>
               </thead>
               <tbody>
-                {aspectRows.map((row) => {
+                {tableAspectRows.map((row) => {
                   const counts = row.datasetSentimentCounts;
                   const total = Math.max(1, row.totalDatasetCount);
                   const posRatio = (counts[posLabel] ?? 0) / total;

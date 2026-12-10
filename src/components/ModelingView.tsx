@@ -9,20 +9,74 @@ import {
   Legend,
   ResponsiveContainer,
 } from 'recharts';
-import { Play, Square, ArrowRight, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import {
+  Play,
+  Square,
+  ArrowRight,
+  AlertTriangle,
+  CheckCircle2,
+  Save,
+  Download,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Zap,
+  Gauge,
+  Layers as LayersIcon,
+} from 'lucide-react';
 import {
   BatchProgress,
   EpochMetric,
   LstmConfig,
   OptimizerName,
   TrainedModelArtifact,
+  TrainingSpeedPreset,
+  TrainingStopReason,
 } from '../types/absa';
-import { formatDuration, formatNumber, formatPercent } from '../utils/formatters';
+import {
+  formatDuration,
+  formatNumber,
+  formatPercent,
+  getSentimentTextClass,
+} from '../utils/formatters';
+import {
+  TRAINING_SPEED_PRESETS,
+  buildPresetLstmConfig,
+  getSpeedPresetLabel,
+  HYPERPARAMETER_TOOLTIPS,
+} from '../utils/trainingPresets';
 import { getChartTheme, useTheme } from '../context/ThemeContext';
 import { EmptyStatePanel } from './EmptyStatePanel';
+import { HyperparameterTooltip } from './HyperparameterTooltip';
+import {
+  SavedModelSummary,
+  SupabaseTrainingSaveStatus,
+} from '../utils/supabaseSync';
+
+interface LivePredictionResult {
+  predictedSentiment: string;
+  confidence: number;
+  probabilities: Record<string, number>;
+  processedText: string;
+  tokens: string[];
+}
+
+interface ModelDatasetMismatchInfo {
+  modelName: string;
+  modelDatasetName: string;
+  modelDatasetVersion: number;
+  activeDatasetName: string;
+  activeDatasetVersion: number;
+  sourceDatasetAvailable: boolean;
+  isDeletedSource: boolean;
+}
 
 interface ModelingViewProps {
+  totalRowsCount?: number;
   validRowsCount: number;
+  activeDatasetId?: string | null;
+  activeDatasetName?: string;
+  activeDatasetVersion?: number;
   uniqueSentiments: string[];
   uniqueAspects: string[];
   config: LstmConfig;
@@ -33,15 +87,59 @@ interface ModelingViewProps {
   elapsedMs: number;
   trainError: string | null;
   trainedArtifact: TrainedModelArtifact | null;
+  hasLiveTfModel?: boolean;
   trainingRuns: TrainedModelArtifact[];
+  supabaseSaveStatus?: SupabaseTrainingSaveStatus;
+  savedSupabaseModels?: SavedModelSummary[];
+  activeLoadedModelId?: string | null;
+  isLoadingSavedModel?: boolean;
+  modelWarningMessage?: string | null;
+  modelDatasetMismatch?: ModelDatasetMismatchInfo | null;
+  onSelectModelSourceDataset?: () => void;
+  onDismissModelWarning?: () => void;
   onUpdateConfig: (config: LstmConfig) => void;
   onStartTraining: () => void;
   onStopTraining: () => void;
+  onSaveModelToSupabase?: (modelName: string) => void;
+  onLoadSavedModel?: (summary: SavedModelSummary) => void;
+  onDeleteSavedModel?: (summary: SavedModelSummary) => void;
+  deletingModelId?: string | null;
+  onRefreshSavedModels?: () => void;
+  onPredictSingleReview?: (reviewText: string, aspect: string) => Promise<LivePredictionResult>;
   onGoToDataset: () => void;
   onProceedToEvaluation: () => void;
 }
 
 type ChartThemeType = ReturnType<typeof getChartTheme>;
+
+function getStopReasonBadge(
+  stopReason?: TrainingStopReason,
+  earlyStoppedEpoch?: number
+): { label: string; className: string } {
+  const effective: TrainingStopReason =
+    stopReason ?? (earlyStoppedEpoch ? 'early_stopped' : 'completed');
+  switch (effective) {
+    case 'early_stopped':
+      return {
+        label: 'Dihentikan oleh Early Stopping',
+        className:
+          'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60',
+      };
+    case 'manual_stopped':
+      return {
+        label: 'Dihentikan Manual',
+        className:
+          'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/60',
+      };
+    case 'completed':
+    default:
+      return {
+        label: 'Selesai',
+        className:
+          'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60',
+      };
+  }
+}
 
 const PIPELINE_STEPS = [
   'Dataset',
@@ -89,7 +187,9 @@ const PipelineStrip = React.memo<{
 ));
 
 const HyperparameterPanel = React.memo<{
+  totalRowsCount: number;
   validRowsCount: number;
+  activeDatasetName?: string;
   config: LstmConfig;
   isTraining: boolean;
   hasArtifact: boolean;
@@ -99,7 +199,9 @@ const HyperparameterPanel = React.memo<{
   onStopTraining: () => void;
   onProceedToEvaluation: () => void;
 }>(({
+  totalRowsCount,
   validRowsCount,
+  activeDatasetName,
   config,
   isTraining,
   hasArtifact,
@@ -119,12 +221,28 @@ const HyperparameterPanel = React.memo<{
   const estValCount = Math.round(estTrainPool * config.validationSplit);
   const estTrainCount = estTrainPool - estValCount;
 
+  const activePreset: TrainingSpeedPreset = config.speedPreset ?? 'faster';
+  const activePresetLabel = getSpeedPresetLabel(activePreset);
+
   const updateField = useCallback(
     <K extends keyof LstmConfig>(key: K, value: LstmConfig[K]) => {
-      onUpdateConfig({ ...config, [key]: value });
+      onUpdateConfig({ ...config, [key]: value, speedPreset: 'custom' });
     },
     [config, onUpdateConfig]
   );
+
+  const applyPreset = useCallback(
+    (preset: Exclude<TrainingSpeedPreset, 'custom'>) => {
+      onUpdateConfig(buildPresetLstmConfig(preset, validRowsCount, config));
+    },
+    [onUpdateConfig, validRowsCount, config]
+  );
+
+  const presetOrder: Array<Exclude<TrainingSpeedPreset, 'custom'>> = [
+    'super_fast',
+    'faster',
+    'standard',
+  ];
 
   return (
     <section className="xl:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
@@ -134,60 +252,91 @@ const HyperparameterPanel = React.memo<{
             Konfigurasi Hyperparameter LSTM
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Atur parameter tokenisasi, layer jaringan, pembagian data, dan Stop Val.
+            Pilih mode kecepatan training atau sesuaikan parameter jaringan dan Stop Val.
           </p>
         </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={isTraining}
-            onClick={() =>
-              onUpdateConfig({
-                ...config,
-                maxSeqLen: 28,
-                embeddingDim: 32,
-                lstmUnits: 32,
-                batchSize: validRowsCount > 50000 ? 512 : 256,
-                learningRate: 0.003,
-                epochs: 8,
-                earlyStopping: true,
-                earlyStoppingPatience: 2,
-                restoreBestWeights: true,
-              })
-            }
-            className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-blue-50 dark:bg-blue-600/15 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-500/30 hover:bg-blue-100 dark:hover:bg-blue-600/25 disabled:opacity-50"
-          >
-            Mode Cepat
-          </button>
-          <button
-            type="button"
-            disabled={isTraining}
-            onClick={() =>
-              onUpdateConfig({
-                ...config,
-                maxSeqLen: 45,
-                embeddingDim: 64,
-                lstmUnits: 64,
-                batchSize: validRowsCount > 50000 ? 256 : 128,
-                learningRate: 0.001,
-                epochs: 12,
-                earlyStopping: true,
-                earlyStoppingPatience: 3,
-                restoreBestWeights: true,
-              })
-            }
-            className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-[#0B1120] text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 disabled:opacity-50"
-          >
-            Standar
-          </button>
+        <span
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border ${
+            activePreset === 'super_fast'
+              ? 'bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+              : activePreset === 'faster'
+                ? 'bg-blue-50 dark:bg-blue-600/15 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-500/40'
+                : activePreset === 'standard'
+                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                  : 'bg-amber-50 dark:bg-amber-950/35 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+          }`}
+        >
+          Mode: {activePresetLabel}
+        </span>
+      </div>
+
+      {/* 3 Training Speed Preset Modes */}
+      <div className="mb-5">
+        <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-2">
+          Mode Kecepatan Training (Hyperparameter &amp; Stop Val Terintegrasi)
         </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {presetOrder.map((presetId) => {
+            const spec = TRAINING_SPEED_PRESETS[presetId];
+            const isSelected = activePreset === presetId;
+            const Icon =
+              presetId === 'super_fast'
+                ? Zap
+                : presetId === 'faster'
+                  ? Gauge
+                  : LayersIcon;
+            return (
+              <button
+                key={presetId}
+                type="button"
+                disabled={isTraining}
+                onClick={() => applyPreset(presetId)}
+                aria-pressed={isSelected}
+                className={`text-left p-2.5 rounded-lg border transition-colors disabled:opacity-50 ${
+                  isSelected
+                    ? 'bg-blue-50/90 dark:bg-blue-600/15 border-blue-500 dark:border-blue-400 ring-1 ring-blue-500/30'
+                    : 'bg-slate-50 dark:bg-[#0B1120] border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isSelected
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    />
+                    <span>{spec.label}</span>
+                  </span>
+                  {isSelected && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-600 text-white">
+                      Aktif
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                  {spec.shortDesc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+        {activePreset === 'custom' && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1.5">
+            Parameter dimodifikasi manual (Mode Kustom). Klik salah satu mode di atas untuk menerapkan preset penuh.
+          </p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-4">
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="max-words">
-            Maximum Words
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="max-words">
+              Maximum Words
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.maxWords} align="left" />
+          </div>
           <input
             id="max-words"
             type="number"
@@ -204,9 +353,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="max-seq-len">
-            Max Sequence Length
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="max-seq-len">
+              Max Sequence Length
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.maxSeqLen} align="right" />
+          </div>
           <input
             id="max-seq-len"
             type="number"
@@ -223,9 +375,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="embedding-dim">
-            Embedding Dimension
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="embedding-dim">
+              Embedding Dimension
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.embeddingDim} align="left" />
+          </div>
           <select
             id="embedding-dim"
             disabled={isTraining}
@@ -242,9 +397,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="lstm-units">
-            LSTM Units
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="lstm-units">
+              LSTM Units
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.lstmUnits} align="right" />
+          </div>
           <select
             id="lstm-units"
             disabled={isTraining}
@@ -261,9 +419,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="dropout">
-            Dropout Rate
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="dropout">
+              Dropout Rate
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.dropout} align="left" />
+          </div>
           <input
             id="dropout"
             type="number"
@@ -283,9 +444,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="learning-rate">
-            Learning Rate
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="learning-rate">
+              Learning Rate
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.learningRate} align="right" />
+          </div>
           <select
             id="learning-rate"
             disabled={isTraining}
@@ -302,9 +466,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="optimizer">
-            Optimizer
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="optimizer">
+              Optimizer
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.optimizer} align="left" />
+          </div>
           <select
             id="optimizer"
             disabled={isTraining}
@@ -320,9 +487,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="batch-size">
-            Batch Size
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="batch-size">
+              Batch Size
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.batchSize} align="right" />
+          </div>
           <select
             id="batch-size"
             disabled={isTraining}
@@ -339,9 +509,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="epochs">
-            Epoch
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="epochs">
+              Maksimum Epoch
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.epochs} align="left" />
+          </div>
           <input
             id="epochs"
             type="number"
@@ -361,9 +534,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="test-split">
-            Train-Test Split
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="test-split">
+              Train-Test Split
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.testSplit} align="right" />
+          </div>
           <select
             id="test-split"
             disabled={isTraining}
@@ -379,9 +555,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div className="col-span-2">
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="val-split">
-            Validation Split (dari Train Pool)
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="val-split">
+              Validation Split (dari Train Pool)
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.validationSplit} align="left" />
+          </div>
           <select
             id="val-split"
             disabled={isTraining}
@@ -399,30 +578,40 @@ const HyperparameterPanel = React.memo<{
 
       {/* Stop Val (Early Stopping) Configuration */}
       <div className="mt-4 p-3.5 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 space-y-3">
-        <label className="flex items-center justify-between gap-3 cursor-pointer">
+        <div className="flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              Stop Val (Early Stopping)
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="stop-val-enabled"
+                className="text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer"
+              >
+                Stop Val (Early Stopping)
+              </label>
+              <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.earlyStopping} align="left" />
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Hentikan epoch otomatis saat metrik validasi berhenti membaik agar training cepat & bebas overfitting.
+              Hentikan epoch otomatis saat metrik validasi berhenti membaik agar training cepat &amp; bebas overfitting.
             </div>
           </div>
           <input
+            id="stop-val-enabled"
             type="checkbox"
             disabled={isTraining}
             checked={config.earlyStopping}
             onChange={(e) => updateField('earlyStopping', e.target.checked)}
-            className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-blue-600 focus:ring-blue-500"
+            className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-blue-600 focus:ring-blue-500 cursor-pointer"
           />
-        </label>
+        </div>
 
         {config.earlyStopping && (
           <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="col-span-2">
-              <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1" htmlFor="stop-val-monitor">
-                Monitor Metrik Validasi
-              </label>
+              <div className="flex items-center gap-1.5 mb-1">
+                <label className="text-[11px] text-slate-600 dark:text-slate-400" htmlFor="stop-val-monitor">
+                  Monitor Metrik Validasi
+                </label>
+                <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.earlyStoppingMonitor} align="left" />
+              </div>
               <select
                 id="stop-val-monitor"
                 disabled={isTraining}
@@ -438,9 +627,12 @@ const HyperparameterPanel = React.memo<{
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1" htmlFor="stop-val-patience">
-                Patience (Epoch)
-              </label>
+              <div className="flex items-center gap-1.5 mb-1">
+                <label className="text-[11px] text-slate-600 dark:text-slate-400" htmlFor="stop-val-patience">
+                  Patience (Epoch)
+                </label>
+                <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.earlyStoppingPatience} align="left" />
+              </div>
               <input
                 id="stop-val-patience"
                 type="number"
@@ -460,9 +652,12 @@ const HyperparameterPanel = React.memo<{
             </div>
 
             <div>
-              <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1" htmlFor="stop-val-delta">
-                Min Delta
-              </label>
+              <div className="flex items-center gap-1.5 mb-1">
+                <label className="text-[11px] text-slate-600 dark:text-slate-400" htmlFor="stop-val-delta">
+                  Min Delta
+                </label>
+                <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.earlyStoppingMinDelta} align="right" />
+              </div>
               <select
                 id="stop-val-delta"
                 disabled={isTraining}
@@ -473,20 +668,27 @@ const HyperparameterPanel = React.memo<{
                 <option value={0.0001}>0.0001</option>
                 <option value={0.0005}>0.0005</option>
                 <option value={0.001}>0.001</option>
+                <option value={0.002}>0.002</option>
                 <option value={0.005}>0.005</option>
               </select>
             </div>
 
-            <label className="col-span-2 flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer pt-0.5">
-              <span>Pulihkan bobot terbaik (Restore Best Weights)</span>
+            <div className="col-span-2 flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-300 pt-0.5">
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="restore-best-weights" className="cursor-pointer">
+                  Pulihkan bobot terbaik (Restore Best Weights)
+                </label>
+                <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.restoreBestWeights} align="right" />
+              </div>
               <input
+                id="restore-best-weights"
                 type="checkbox"
                 disabled={isTraining}
                 checked={config.restoreBestWeights}
                 onChange={(e) => updateField('restoreBestWeights', e.target.checked)}
-                className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-blue-600 focus:ring-blue-500"
+                className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-blue-600 focus:ring-blue-500 cursor-pointer"
               />
-            </label>
+            </div>
           </div>
         )}
       </div>
@@ -494,9 +696,12 @@ const HyperparameterPanel = React.memo<{
       {/* Aspect Conditioning, Stratified Limit & Class Weighting */}
       <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="sample-scope">
-            Cakupan Data untuk Pelatihan
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="sample-scope">
+              Cakupan Data untuk Pelatihan
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.maxTrainSamples} align="left" />
+          </div>
           <select
             id="sample-scope"
             disabled={isTraining}
@@ -520,7 +725,7 @@ const HyperparameterPanel = React.memo<{
               <option value={100000}>Stratified Sample 100.000 baris</option>
             )}
             {validRowsCount > 50000 && (
-              <option value={50000}>Stratified Sample 50.000 baris (Cepat · Direkomendasikan)</option>
+              <option value={50000}>Stratified Sample 50.000 baris (Super Cepat)</option>
             )}
             {validRowsCount > 20000 && (
               <option value={20000}>Stratified Sample 20.000 baris (Uji Kilat)</option>
@@ -529,9 +734,12 @@ const HyperparameterPanel = React.memo<{
         </div>
 
         <div>
-          <label className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5" htmlFor="aspect-cond">
-            Mekanisme Pengkondisian Aspek (ABSA)
-          </label>
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="aspect-cond">
+              Mekanisme Pengkondisian Aspek (ABSA)
+            </label>
+            <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.aspectConditioning} align="left" />
+          </div>
           <select
             id="aspect-cond"
             disabled={isTraining}
@@ -553,32 +761,133 @@ const HyperparameterPanel = React.memo<{
           </select>
         </div>
 
-        <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 cursor-pointer">
+        <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800">
           <div>
-            <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-              Balanced Class Weights
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="class-weights-enabled"
+                className="text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                Balanced Class Weights
+              </label>
+              <HyperparameterTooltip spec={HYPERPARAMETER_TOOLTIPS.useClassWeights} align="right" />
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               Menyeimbangkan bobot loss apabila jumlah kelas sentimen tidak seimbang.
             </div>
           </div>
           <input
+            id="class-weights-enabled"
             type="checkbox"
             disabled={isTraining}
             checked={config.useClassWeights}
             onChange={(e) => updateField('useClassWeights', e.target.checked)}
-            className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-blue-600 focus:ring-blue-500"
+            className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-blue-600 focus:ring-blue-500 cursor-pointer"
           />
-        </label>
+        </div>
       </div>
 
-      {/* Split Summary */}
-      <div className="mt-4 p-3 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 text-xs flex items-center justify-between text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-        <span>Train: {formatNumber(estTrainCount)}</span>
-        <span>·</span>
-        <span>Val: {formatNumber(estValCount)}</span>
-        <span>·</span>
-        <span>Test: {formatNumber(estTestCount)}</span>
+      {/* Ringkasan Konfigurasi Sebelum Training */}
+      <div className="mt-4 p-3.5 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+            Ringkasan Konfigurasi Sebelum Training
+          </span>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-600/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30">
+            {activePresetLabel}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
+          <div className="col-span-2 flex items-center justify-between gap-2">
+            <span className="text-slate-500 dark:text-slate-400">Dataset Aktif</span>
+            <span className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate max-w-[230px]" title={activeDatasetName || 'Dataset Aktif'}>
+              {activeDatasetName || 'Dataset Lokal'}
+            </span>
+          </div>
+          <div className="col-span-2 flex items-center justify-between gap-2">
+            <span className="text-slate-500 dark:text-slate-400">Total / Siap Pakai</span>
+            <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+              {formatNumber(totalRowsCount > 0 ? totalRowsCount : validRowsCount)} total · {formatNumber(validRowsCount)} siap pakai
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Cakupan Sampel</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              {config.maxTrainSamples > 0 ? formatNumber(effectiveTotalRows) : 'Semua'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Maks Epoch</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              {config.epochs}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Batch Size</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              {config.batchSize}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Learning Rate</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              {config.learningRate}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Optimizer</span>
+            <span className="font-mono text-slate-800 dark:text-slate-200">
+              {config.optimizer.toUpperCase()}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Dropout</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              {config.dropout}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Val Split</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              {Math.round(config.validationSplit * 100)}%
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Early Stopping</span>
+            <span
+              className={`font-mono font-medium ${
+                config.earlyStopping
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {config.earlyStopping ? 'Aktif' : 'Nonaktif'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Monitor Stop Val</span>
+            <span className="font-mono text-slate-800 dark:text-slate-200">
+              {config.earlyStopping ? config.earlyStoppingMonitor : '-'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Patience / Delta</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+              {config.earlyStopping
+                ? `${config.earlyStoppingPatience} ep · ${config.earlyStoppingMinDelta}`
+                : '-'}
+            </span>
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] flex items-center justify-between text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+          <span>Train: {formatNumber(estTrainCount)}</span>
+          <span>·</span>
+          <span>Val: {formatNumber(estValCount)}</span>
+          <span>·</span>
+          <span>Test: {formatNumber(estTestCount)}</span>
+        </div>
       </div>
 
       {/* Train / Stop Action */}
@@ -633,6 +942,7 @@ const LiveTrainingMonitor = React.memo<{
   epochsTarget: number;
   elapsedMs: number;
   trainedArtifact: TrainedModelArtifact | null;
+  supabaseSaveStatus?: SupabaseTrainingSaveStatus;
 }>(({
   isTraining,
   trainingPhase,
@@ -641,6 +951,7 @@ const LiveTrainingMonitor = React.memo<{
   epochsTarget,
   elapsedMs,
   trainedArtifact,
+  supabaseSaveStatus,
 }) => {
   let progressPct = 0;
   if (isTraining) {
@@ -661,27 +972,53 @@ const LiveTrainingMonitor = React.memo<{
     progressPct = 100;
   }
 
+  const stopBadge = trainedArtifact
+    ? getStopReasonBadge(trainedArtifact.stopReason, trainedArtifact.earlyStoppedEpoch)
+    : null;
+
   return (
     <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
         <div>
-          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Monitor Proses Training Model
-          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Monitor Proses Training Model
+            </h3>
+            {!isTraining && stopBadge && (
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${stopBadge.className}`}
+              >
+                {stopBadge.label}
+              </span>
+            )}
+            {!isTraining && trainedArtifact?.backendUsed && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                Backend: {trainedArtifact.backendUsed.toUpperCase()}
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {isTraining
               ? trainingPhase
               : trainedArtifact
-                ? trainedArtifact.earlyStoppedEpoch
-                  ? `Stop Val terpicu di Epoch ${trainedArtifact.earlyStoppedEpoch} (bobot terbaik dari Epoch ${trainedArtifact.bestEpoch ?? trainedArtifact.earlyStoppedEpoch}).`
-                  : 'Pelatihan selesai. Konfigurasi dan riwayat training tersimpan untuk evaluasi.'
+                ? trainedArtifact.stopReasonMessage
+                  ? trainedArtifact.stopReasonMessage
+                  : trainedArtifact.earlyStoppedEpoch
+                    ? `Stop Val terpicu di Epoch ${trainedArtifact.earlyStoppedEpoch} (bobot terbaik dari Epoch ${trainedArtifact.bestEpoch ?? trainedArtifact.earlyStoppedEpoch}).`
+                    : 'Pelatihan selesai. Konfigurasi dan riwayat training tersimpan untuk evaluasi.'
                 : 'Tekan tombol Train LSTM Model untuk memulai pelatihan di browser.'}
           </p>
         </div>
-        <div className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
+        <div className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300 shrink-0 text-right">
           {isTraining && batchProgress
             ? `Epoch ${batchProgress.epoch}/${batchProgress.totalEpochs} · Batch ${formatNumber(batchProgress.batch)}/${formatNumber(batchProgress.totalBatches)}`
             : `Epoch ${latestEpoch?.epoch ?? 0} / ${isTraining ? epochsTarget : trainedArtifact?.history.length ?? epochsTarget}`}
+          {!isTraining && trainedArtifact?.bestEpoch && (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Best Epoch: {trainedArtifact.bestEpoch} · Last Epoch:{' '}
+              {trainedArtifact.lastEpoch ?? trainedArtifact.history.length}
+            </div>
+          )}
         </div>
       </div>
 
@@ -739,6 +1076,27 @@ const LiveTrainingMonitor = React.memo<{
           </div>
         </div>
       </div>
+
+      {supabaseSaveStatus && supabaseSaveStatus.state !== 'idle' && (
+        <div
+          className={`mt-4 px-3.5 py-2.5 rounded-lg border flex items-center gap-2 text-xs ${
+            supabaseSaveStatus.state === 'saved'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300'
+              : supabaseSaveStatus.state === 'error'
+                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300'
+                : 'bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/60 text-blue-700 dark:text-blue-300'
+          }`}
+        >
+          {supabaseSaveStatus.state === 'saved' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          ) : supabaseSaveStatus.state === 'error' ? (
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          ) : (
+            <div className="w-3 h-3 rounded-full border-2 border-blue-600 border-t-transparent animate-spin shrink-0" />
+          )}
+          <span>{supabaseSaveStatus.message}</span>
+        </div>
+      )}
     </div>
   );
 });
@@ -874,41 +1232,56 @@ const TrainingRunsTable = React.memo<{ trainingRuns: TrainedModelArtifact[] }>((
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70 text-xs">
-            {trainingRuns.map((run, idx) => (
-              <tr key={run.trainedAt} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
-                <td className="py-3 px-4 font-mono text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                  <span className="inline-flex items-center gap-1.5">
-                    {idx === 0 && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />}
-                    <span>#{trainingRuns.length - idx}</span>
-                  </span>
-                </td>
-                <td className="py-3 px-4 font-mono text-slate-700 dark:text-slate-300">
-                  Emb {run.config.embeddingDim} · LSTM {run.config.lstmUnits} · Drop{' '}
-                  {run.config.dropout} · {run.config.optimizer.toUpperCase()} (lr{' '}
-                  {run.config.learningRate}) · Batch {run.config.batchSize}
-                  {run.config.earlyStopping
-                    ? ` · StopVal(${run.config.earlyStoppingMonitor}, p=${run.config.earlyStoppingPatience})`
-                    : ''}
-                </td>
-                <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300">
-                  {formatNumber(run.trainSize)} / {formatNumber(run.valSize)} /{' '}
-                  {formatNumber(run.testSize)}
-                </td>
-                <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300">
-                  {run.history.length}
-                  {run.earlyStoppedEpoch ? ` (stop@${run.earlyStoppedEpoch})` : ''}
-                </td>
-                <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300">
-                  {formatDuration(run.trainingDurationMs)}
-                </td>
-                <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-emerald-600 dark:text-emerald-400">
-                  {formatPercent(run.evaluation.accuracy)}
-                </td>
-                <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-blue-600 dark:text-blue-400">
-                  {formatPercent(run.evaluation.macroAvg.f1Score)}
-                </td>
-              </tr>
-            ))}
+            {trainingRuns.map((run, idx) => {
+              const badge = getStopReasonBadge(run.stopReason, run.earlyStoppedEpoch);
+              return (
+                <tr key={run.trainedAt} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                  <td className="py-3 px-4 font-mono text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      {idx === 0 && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />}
+                      <span>#{trainingRuns.length - idx}</span>
+                    </div>
+                    <div className="mt-1">
+                      <span className={`inline-block text-[10px] px-1.5 py-0.5 rounded border ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="py-3 px-4 font-mono text-slate-700 dark:text-slate-300">
+                    <div>
+                      <span className="font-semibold text-blue-600 dark:text-blue-400">
+                        [{getSpeedPresetLabel(run.config.speedPreset)}]
+                      </span>{' '}
+                      Emb {run.config.embeddingDim} · LSTM {run.config.lstmUnits} · Drop{' '}
+                      {run.config.dropout} · {run.config.optimizer.toUpperCase()} (lr{' '}
+                      {run.config.learningRate}) · Batch {run.config.batchSize}
+                    </div>
+                    {run.config.earlyStopping && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        StopVal({run.config.earlyStoppingMonitor}, p={run.config.earlyStoppingPatience}, delta={run.config.earlyStoppingMinDelta})
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300">
+                    {formatNumber(run.trainSize)} / {formatNumber(run.valSize)} /{' '}
+                    {formatNumber(run.testSize)}
+                  </td>
+                  <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300">
+                    {run.lastEpoch ?? run.history.length}/{run.config.epochs}
+                    {run.bestEpoch ? ` (best@${run.bestEpoch})` : ''}
+                  </td>
+                  <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300">
+                    {formatDuration(run.trainingDurationMs)}
+                  </td>
+                  <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                    {formatPercent(run.evaluation.accuracy)}
+                  </td>
+                  <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-blue-600 dark:text-blue-400">
+                    {formatPercent(run.evaluation.macroAvg.f1Score)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -917,7 +1290,10 @@ const TrainingRunsTable = React.memo<{ trainingRuns: TrainedModelArtifact[] }>((
 });
 
 export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
+  totalRowsCount = 0,
   validRowsCount,
+  activeDatasetName,
+  activeDatasetVersion = 1,
   uniqueSentiments,
   uniqueAspects,
   config,
@@ -928,15 +1304,64 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
   elapsedMs,
   trainError,
   trainedArtifact,
+  hasLiveTfModel = false,
   trainingRuns,
+  supabaseSaveStatus,
+  savedSupabaseModels = [],
+  activeLoadedModelId = null,
+  isLoadingSavedModel = false,
+  modelWarningMessage = null,
+  modelDatasetMismatch = null,
+  onSelectModelSourceDataset,
+  onDismissModelWarning,
   onUpdateConfig,
   onStartTraining,
   onStopTraining,
+  onSaveModelToSupabase,
+  onLoadSavedModel,
+  onDeleteSavedModel,
+  deletingModelId = null,
+  onRefreshSavedModels,
+  onPredictSingleReview,
   onGoToDataset,
   onProceedToEvaluation,
 }) => {
   const { isDark } = useTheme();
   const chart = useMemo(() => getChartTheme(isDark), [isDark]);
+
+  const [modelNameInput, setModelNameInput] = React.useState('');
+  const [simText, setSimText] = React.useState('');
+  const [simAspect, setSimAspect] = React.useState('');
+  const [simResult, setSimResult] = React.useState<LivePredictionResult | null>(null);
+  const [simError, setSimError] = React.useState<string | null>(null);
+  const [isSimulating, setIsSimulating] = React.useState(false);
+
+  const predictionSectionRef = React.useRef<HTMLElement | null>(null);
+  const predictionInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const focusPredictionTester = React.useCallback(() => {
+    predictionSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => {
+      predictionInputRef.current?.focus();
+    }, 220);
+  }, []);
+
+  React.useEffect(() => {
+    if (trainedArtifact) {
+      const base = (trainedArtifact.datasetName || activeDatasetName || 'absa_dataset')
+        .replace(/\.csv$/i, '')
+        .replace(/[^a-zA-Z0-9_-]/g, '_');
+      setModelNameInput(
+        trainedArtifact.modelName ||
+          `LSTM_${base}_${trainedArtifact.config.aspectConditioning === 'dual_embedding' ? 'Dual' : 'Prefix'}`
+      );
+      if (trainedArtifact.aspects.length > 0) {
+        setSimAspect((prev) =>
+          prev && trainedArtifact.aspects.includes(prev) ? prev : trainedArtifact.aspects[0]
+        );
+      }
+    }
+  }, [trainedArtifact, activeDatasetName]);
 
   const activeHistory = useMemo(
     () => (liveHistory.length > 0 ? liveHistory : trainedArtifact?.history ?? []),
@@ -946,12 +1371,27 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
   const latestEpoch =
     activeHistory.length > 0 ? activeHistory[activeHistory.length - 1] : null;
 
-  if (validRowsCount === 0) {
+  const handleRunSimulation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onPredictSingleReview || !simText.trim() || !simAspect) return;
+    setIsSimulating(true);
+    setSimError(null);
+    try {
+      const res = await onPredictSingleReview(simText.trim(), simAspect);
+      setSimResult(res);
+    } catch (err) {
+      setSimError(err instanceof Error ? err.message : 'Gagal menjalankan prediksi model.');
+    } finally {
+      setIsSimulating(false);
+    }
+  };
+
+  if (validRowsCount === 0 && savedSupabaseModels.length === 0 && !trainedArtifact) {
     return (
       <EmptyStatePanel
         variant="no-dataset"
         title="Dataset Belum Siap Dilatih"
-        description="Unggah dan validasi DF_PeduliLindungi_ABSA.csv terlebih dahulu sebelum mengonfigurasi arsitektur dan melatih model ABSA-LSTM."
+        description="Pilih dataset CSV dari sidebar Supabase atau unggah file CSV baru terlebih dahulu sebelum melatih model ABSA-LSTM."
         actionLabel="Buka Dataset Management"
         onAction={onGoToDataset}
       />
@@ -962,35 +1402,385 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
     <div className="space-y-6">
       <PipelineStrip />
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        <HyperparameterPanel
-          validRowsCount={validRowsCount}
-          config={config}
-          isTraining={isTraining}
-          hasArtifact={Boolean(trainedArtifact)}
-          trainError={trainError}
-          onUpdateConfig={onUpdateConfig}
-          onStartTraining={onStartTraining}
-          onStopTraining={onStopTraining}
-          onProceedToEvaluation={onProceedToEvaluation}
-        />
+      {/* Warning Banner: Missing / Deleted Source Dataset */}
+      {modelWarningMessage && (
+        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-300">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <span>{modelWarningMessage}</span>
+          </div>
+          {onDismissModelWarning && (
+            <button
+              type="button"
+              onClick={onDismissModelWarning}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 shrink-0 self-end sm:self-center"
+            >
+              Tutup
+            </button>
+          )}
+        </div>
+      )}
 
-        <section className="xl:col-span-7 space-y-6">
-          <LiveTrainingMonitor
+      {/* Mismatch Banner: Active Model belongs to a different Dataset or Version */}
+      {modelDatasetMismatch && (
+        <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-blue-800 dark:text-blue-200">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+            <div>
+              <span className="font-semibold">Sinkronisasi Dataset & Model:</span>{' '}
+              Model aktif (<span className="font-mono">{modelDatasetMismatch.modelName}</span>) dilatih pada dataset{' '}
+              <span className="font-mono">{modelDatasetMismatch.modelDatasetName}</span> (v
+              {modelDatasetMismatch.modelDatasetVersion}), berbeda dengan dataset aktif di dashboard saat ini (
+              <span className="font-mono">{modelDatasetMismatch.activeDatasetName}</span> v
+              {modelDatasetMismatch.activeDatasetVersion}).{' '}
+              {modelDatasetMismatch.isDeletedSource
+                ? 'Dataset sumber model telah dihapus dari Supabase.'
+                : 'Anda tetap dapat memakai model aktif untuk prediksi atau melatih ulang pada dataset baru.'}
+            </div>
+          </div>
+          {modelDatasetMismatch.sourceDatasetAvailable && onSelectModelSourceDataset && (
+            <button
+              type="button"
+              onClick={onSelectModelSourceDataset}
+              className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium whitespace-nowrap shrink-0"
+            >
+              Muat Dataset Sumber Model
+            </button>
+          )}
+        </div>
+      )}
+
+      {validRowsCount > 0 ? (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          <HyperparameterPanel
+            totalRowsCount={totalRowsCount}
+            validRowsCount={validRowsCount}
+            activeDatasetName={activeDatasetName}
+            config={config}
             isTraining={isTraining}
-            trainingPhase={trainingPhase}
-            batchProgress={batchProgress}
-            latestEpoch={latestEpoch}
-            epochsTarget={config.epochs}
-            elapsedMs={elapsedMs}
-            trainedArtifact={trainedArtifact}
+            hasArtifact={Boolean(trainedArtifact)}
+            trainError={trainError}
+            onUpdateConfig={onUpdateConfig}
+            onStartTraining={onStartTraining}
+            onStopTraining={onStopTraining}
+            onProceedToEvaluation={onProceedToEvaluation}
           />
 
-          <LiveTrainingCharts activeHistory={activeHistory} chart={chart} />
-        </section>
-      </div>
+          <section className="xl:col-span-7 space-y-6">
+            <LiveTrainingMonitor
+              isTraining={isTraining}
+              trainingPhase={trainingPhase}
+              batchProgress={batchProgress}
+              latestEpoch={latestEpoch}
+              epochsTarget={config.epochs}
+              elapsedMs={elapsedMs}
+              trainedArtifact={trainedArtifact}
+              supabaseSaveStatus={supabaseSaveStatus}
+            />
+
+            <LiveTrainingCharts activeHistory={activeHistory} chart={chart} />
+          </section>
+        </div>
+      ) : (
+        <EmptyStatePanel
+          variant="no-dataset"
+          title="Dataset Aktif Belum Dipilih"
+          description="Pilih dataset CSV dari sidebar kiri atau unggah CSV baru untuk melatih model baru. Anda juga tetap dapat membuka model tersimpan di bawah ini."
+          actionLabel="Buka Dataset Management"
+          onAction={onGoToDataset}
+        />
+      )}
+
+      {/* Save Trained Model & Live Prediction Test */}
+      {trainedArtifact && !isTraining && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          {onSaveModelToSupabase && (
+            <section className="xl:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Simpan Model & Hasil Training (Supabase)
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Menyimpan bobot LSTM, tokenizer, vocabulary ({formatNumber(trainedArtifact.vocabSize)} kata), label encoder, konfigurasi, dan metrik evaluasi terkait dataset{' '}
+                <span className="font-mono text-slate-700 dark:text-slate-300">
+                  {trainedArtifact.datasetName || activeDatasetName || 'aktif'} (v{trainedArtifact.datasetVersion ?? activeDatasetVersion})
+                </span>.
+              </p>
+
+              <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text"
+                  value={modelNameInput}
+                  onChange={(e) => setModelNameInput(e.target.value)}
+                  placeholder="Nama model eksperimen..."
+                  className="flex-1 bg-slate-50 dark:bg-[#0B1120] border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    !modelNameInput.trim() || supabaseSaveStatus?.state === 'saving'
+                  }
+                  onClick={() => onSaveModelToSupabase(modelNameInput.trim())}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-45 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {supabaseSaveStatus?.state === 'saving'
+                      ? 'Menyimpan Model...'
+                      : 'Save Model'}
+                  </span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {onPredictSingleReview && (
+            <section
+              ref={predictionSectionRef}
+              className="xl:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Uji Model Aktif (Preprocessing + Tokenizer Konsisten)</span>
+                </h3>
+                <span
+                  className={`text-[11px] font-mono px-2 py-0.5 rounded ${
+                    hasLiveTfModel
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {hasLiveTfModel ? 'Bobot LSTM Aktif' : 'Hanya Metrik (Tanpa Bobot)'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                Uji klasifikasi langsung memakai vocabulary ({formatNumber(trainedArtifact.vocabSize)} kata), label encoder ({trainedArtifact.labels.join(', ')}), &amp; preprocessing yang tersimpan pada model{' '}
+                <span className="font-mono text-slate-700 dark:text-slate-300">
+                  {trainedArtifact.modelName || 'ABSA-LSTM'}
+                </span>.
+              </p>
+
+              <form onSubmit={handleRunSimulation} className="space-y-2.5">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    ref={predictionInputRef}
+                    type="text"
+                    value={simText}
+                    onChange={(e) => setSimText(e.target.value)}
+                    disabled={!hasLiveTfModel || isSimulating}
+                    placeholder="Contoh: Aplikasi sering error saat scan QR sertifikat..."
+                    className="flex-1 bg-slate-50 dark:bg-[#0B1120] border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+                  />
+                  <select
+                    value={simAspect}
+                    onChange={(e) => setSimAspect(e.target.value)}
+                    disabled={!hasLiveTfModel || isSimulating}
+                    className="bg-slate-50 dark:bg-[#0B1120] border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 sm:max-w-[160px] disabled:opacity-50"
+                  >
+                    {trainedArtifact.aspects.slice(0, 30).map((asp) => (
+                      <option key={asp} value={asp}>
+                        {asp}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={!hasLiveTfModel || !simText.trim() || !simAspect || isSimulating}
+                    className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    {isSimulating ? 'Memprediksi...' : 'Prediksi'}
+                  </button>
+                </div>
+
+                {simError && (
+                  <div className="text-xs text-rose-600 dark:text-rose-400">{simError}</div>
+                )}
+
+                {simResult && (
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500 dark:text-slate-400">Hasil Sentimen:</span>
+                      <span
+                        className={`font-mono font-semibold ${getSentimentTextClass(
+                          simResult.predictedSentiment
+                        )}`}
+                      >
+                        {simResult.predictedSentiment} ({formatPercent(simResult.confidence, 1)})
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                      Preprocess: {simResult.processedText || '-'}
+                    </div>
+                  </div>
+                )}
+              </form>
+            </section>
+          )}
+        </div>
+      )}
 
       <TrainingRunsTable trainingRuns={trainingRuns} />
+
+      {/* Saved Models & Training Sessions from Supabase (view + reload) */}
+      <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style]">
+        <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Model & Riwayat Training Tersimpan (Supabase)
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Buka kembali model LSTM yang sudah dilatih beserta tokenizer, preprocessing, dan metrik evaluasinya.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+              {savedSupabaseModels.length} model tersimpan
+            </span>
+            {onRefreshSavedModels && (
+              <button
+                type="button"
+                onClick={onRefreshSavedModels}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {savedSupabaseModels.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+            Belum ada model atau riwayat training tersimpan di Supabase.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120]/70 font-medium text-slate-600 dark:text-slate-400">
+                  <th className="py-3 px-4">Model</th>
+                  <th className="py-3 px-4">Dataset & Versi</th>
+                  <th className="py-3 px-4">Arsitektur</th>
+                  <th className="py-3 px-4 text-right">Split (Train/Val/Test)</th>
+                  <th className="py-3 px-4 text-right">Accuracy</th>
+                  <th className="py-3 px-4 text-right">Macro F1</th>
+                  <th className="py-3 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                {savedSupabaseModels.map((row) => {
+                  const isActiveLoaded = activeLoadedModelId === row.id;
+                  return (
+                    <tr
+                      key={row.id}
+                      className={
+                        isActiveLoaded
+                          ? 'bg-blue-50/50 dark:bg-blue-950/20'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/30'
+                      }
+                    >
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                          <span>{row.modelName}</span>
+                          {isActiveLoaded && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-600 text-white">
+                              Aktif
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                          {new Date(row.createdAt).toLocaleString('id-ID')} ·{' '}
+                          {row.hasWeights ? 'Dengan Bobot LSTM' : 'Metrik & Config'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
+                        <div className="font-medium">{row.datasetName}</div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          v{row.datasetVersion} · Vocab {formatNumber(row.vocabSize)}
+                        </div>
+                        {(row.datasetDeletedAt || !row.datasetId) && (
+                          <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                            Dataset sumber tidak tersedia / dihapus
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-300">
+                        <div>{row.aspectConditioning}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {row.epochsCompleted} epoch · {formatDuration(row.trainingDurationMs)}
+                          {row.speedPreset ? ` · ${getSpeedPresetLabel(row.speedPreset)}` : ''}
+                        </div>
+                        {row.stopReason && (
+                          <div className="mt-1">
+                            <span
+                              className={`inline-block text-[10px] px-1.5 py-0.5 rounded border ${
+                                getStopReasonBadge(row.stopReason, row.bestEpoch ?? undefined).className
+                              }`}
+                            >
+                              {getStopReasonBadge(row.stopReason, row.bestEpoch ?? undefined).label}
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-right text-slate-700 dark:text-slate-300">
+                        {formatNumber(row.trainSize)} / {formatNumber(row.valSize)} /{' '}
+                        {formatNumber(row.testSize)}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                        {formatPercent(row.accuracy)}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-blue-600 dark:text-blue-400">
+                        {formatPercent(row.macroF1)}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          {onLoadSavedModel && (
+                            <button
+                              type="button"
+                              disabled={isLoadingSavedModel}
+                              onClick={() => onLoadSavedModel(row)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors disabled:opacity-45 ${
+                                isActiveLoaded
+                                  ? 'border-blue-300 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-600/15 text-blue-700 dark:text-blue-300'
+                                  : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>{isActiveLoaded ? 'Dimuat' : 'Muat Model'}</span>
+                            </button>
+                          )}
+                          {isActiveLoaded && hasLiveTfModel && onPredictSingleReview && (
+                            <button
+                              type="button"
+                              onClick={focusPredictionTester}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 text-xs font-medium transition-opacity"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>Gunakan untuk Prediksi</span>
+                            </button>
+                          )}
+                          {onDeleteSavedModel && (
+                            <button
+                              type="button"
+                              disabled={isLoadingSavedModel || deletingModelId === row.id}
+                              onClick={() => onDeleteSavedModel(row)}
+                              title={`Hapus model ${row.modelName}`}
+                              aria-label={`Hapus model ${row.modelName}`}
+                              className="p-1.5 rounded-lg border border-transparent text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 hover:border-rose-200 dark:hover:border-rose-800/50 disabled:opacity-40 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 });

@@ -9,6 +9,10 @@ import {
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
+  Save,
+  Download,
+  Database,
+  RefreshCw,
 } from 'lucide-react';
 import {
   ColumnMapping,
@@ -18,6 +22,11 @@ import {
 } from '../types/absa';
 import { formatBytes, formatNumber, getSentimentTextClass } from '../utils/formatters';
 import { dataWorkerClient } from '../utils/workerClient';
+import {
+  AbsaDatasetRowsStats,
+  SupabaseDatasetItem,
+  SupabaseSyncStatus,
+} from '../utils/supabaseSync';
 
 interface DatasetViewProps {
   meta: RawCsvMeta | null;
@@ -29,6 +38,12 @@ interface DatasetViewProps {
   loadingProgress: number;
   parseError: string | null;
   initialPreviewRows?: ReviewRecord[];
+  supabaseSync?: SupabaseSyncStatus;
+  activeSupabaseDataset?: SupabaseDatasetItem | null;
+  dbRowStats?: AbsaDatasetRowsStats | null;
+  isSyncingDbRows?: boolean;
+  hasUnsavedDatasetChanges?: boolean;
+  isDownloadingCsv?: boolean;
   onUploadFile: (file: File, delimiter: 'auto' | ',' | ';' | '\t') => void;
   onChangeDelimiter: (delimiter: 'auto' | ',' | ';' | '\t') => void;
   onUpdateMapping: (mapping: ColumnMapping) => void;
@@ -36,6 +51,9 @@ interface DatasetViewProps {
   onCleanDuplicates: () => void;
   onExcludeLabels: (labelsToExclude: string[]) => void;
   onResetDataset: () => void;
+  onSaveDatasetToSupabase?: () => void;
+  onSyncDbRowsToSupabase?: () => void;
+  onDownloadCsv?: () => void;
   onProceedToPreprocessing: () => void;
 }
 
@@ -49,6 +67,12 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
   loadingProgress,
   parseError,
   initialPreviewRows,
+  supabaseSync,
+  activeSupabaseDataset,
+  dbRowStats,
+  isSyncingDbRows = false,
+  hasUnsavedDatasetChanges = false,
+  isDownloadingCsv = false,
   onUploadFile,
   onChangeDelimiter,
   onUpdateMapping,
@@ -56,6 +80,9 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
   onCleanDuplicates,
   onExcludeLabels,
   onResetDataset,
+  onSaveDatasetToSupabase,
+  onSyncDbRowsToSupabase,
+  onDownloadCsv,
   onProceedToPreprocessing,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -242,10 +269,178 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
             <span>{parseError}</span>
           </div>
         )}
+
+        {supabaseSync && supabaseSync.state !== 'idle' && (
+          <div
+            className={`mt-4 p-3.5 rounded-lg border text-xs space-y-2 ${
+              supabaseSync.state === 'error'
+                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/60 text-amber-800 dark:text-amber-300'
+                : supabaseSync.state === 'saved'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
+                  : 'bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/60 text-blue-800 dark:text-blue-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {supabaseSync.state === 'saved' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                ) : supabaseSync.state === 'error' ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                ) : (
+                  <div className="w-3.5 h-3.5 rounded-full border-2 border-blue-600 border-t-transparent animate-spin shrink-0" />
+                )}
+                <span className="truncate">{supabaseSync.message}</span>
+              </div>
+              {supabaseSync.state === 'syncing' && (
+                <span className="font-mono tabular-nums shrink-0">
+                  {supabaseSync.totalBytes && supabaseSync.totalBytes > 0
+                    ? `${formatBytes(supabaseSync.uploadedBytes ?? 0)} / ${formatBytes(supabaseSync.totalBytes)} (${supabaseSync.uploadPercent ?? 0}%)`
+                    : supabaseSync.totalRows > 0
+                      ? `${formatNumber(supabaseSync.syncedRows)} / ${formatNumber(supabaseSync.totalRows)} baris`
+                      : ''}
+                </span>
+              )}
+            </div>
+            {supabaseSync.state === 'syncing' &&
+              (supabaseSync.totalBytes && supabaseSync.totalBytes > 0 ? (
+                <div className="w-full h-1.5 bg-blue-100 dark:bg-blue-950/70 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-blue-600 dark:bg-blue-400 transition-[width] duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.max(2, supabaseSync.uploadPercent ?? 2))}%`,
+                    }}
+                  />
+                </div>
+              ) : supabaseSync.totalRows > 0 ? (
+                <div className="w-full h-1.5 bg-blue-100 dark:bg-blue-950/70 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-blue-600 dark:bg-blue-400 transition-[width] duration-150"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(
+                          2,
+                          Math.round((supabaseSync.syncedRows / supabaseSync.totalRows) * 100)
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+              ) : null)}
+          </div>
+        )}
       </section>
 
       {meta && report && (
         <>
+          {/* Supabase Storage & Export Action Bar */}
+          <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 shrink-0">
+                <Database className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {report.fileName}
+                  </span>
+                  {activeSupabaseDataset ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
+                      Supabase v{activeSupabaseDataset.currentVersion}
+                      {hasUnsavedDatasetChanges ? ' · Perubahan lokal belum disimpan' : ''}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
+                      Belum tersimpan di Supabase
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {formatNumber(report.totalRows)} baris · {formatBytes(report.fileSizeBytes)} · Encoding UTF-8
+                </p>
+                {activeSupabaseDataset && dbRowStats && (
+                  <p className="text-[11px] font-mono mt-1 text-slate-600 dark:text-slate-300">
+                    Tabel <span className="font-semibold">absa_dataset_rows</span> (v
+                    {dbRowStats.datasetVersion}):{' '}
+                    <span
+                      className={
+                        dbRowStats.actualRowCount >= report.totalRows &&
+                        !dbRowStats.hasGaps &&
+                        !dbRowStats.hasDuplicates
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-amber-600 dark:text-amber-400 font-semibold'
+                      }
+                    >
+                      {formatNumber(dbRowStats.actualRowCount)} / {formatNumber(report.totalRows)} baris
+                    </span>
+                    {dbRowStats.actualRowCount >= report.totalRows &&
+                    !dbRowStats.hasGaps &&
+                    !dbRowStats.hasDuplicates
+                      ? ' · Terverifikasi Lengkap'
+                      : dbRowStats.actualRowCount > 0
+                        ? ' · Parsial (Siap Dilanjutkan)'
+                        : ' · Belum Tersinkron ke Tabel Baris'}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {activeSupabaseDataset &&
+                onSyncDbRowsToSupabase &&
+                (!dbRowStats ||
+                  dbRowStats.actualRowCount < report.totalRows ||
+                  dbRowStats.hasGaps ||
+                  dbRowStats.hasDuplicates) && (
+                  <button
+                    type="button"
+                    disabled={isLoading || isSyncingDbRows || supabaseSync?.state === 'syncing'}
+                    onClick={onSyncDbRowsToSupabase}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50 disabled:opacity-45 text-amber-800 dark:text-amber-300 text-xs font-medium transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingDbRows ? 'animate-spin' : ''}`} />
+                    <span>
+                      {isSyncingDbRows
+                        ? 'Menyinkronkan Baris...'
+                        : dbRowStats && dbRowStats.actualRowCount > 0
+                          ? `Lanjutkan Sinkron Baris (${formatNumber(dbRowStats.actualRowCount)}/${formatNumber(report.totalRows)})`
+                          : 'Sinkronkan ke absa_dataset_rows'}
+                    </span>
+                  </button>
+                )}
+
+              {onSaveDatasetToSupabase && (
+                <button
+                  type="button"
+                  disabled={isLoading || isSyncingDbRows || supabaseSync?.state === 'syncing'}
+                  onClick={onSaveDatasetToSupabase}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-45 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {supabaseSync?.state === 'syncing'
+                      ? 'Menyimpan...'
+                      : activeSupabaseDataset
+                        ? 'Perbarui Dataset (Save)'
+                        : 'Save Dataset'}
+                  </span>
+                </button>
+              )}
+
+              {onDownloadCsv && (
+                <button
+                  type="button"
+                  disabled={isLoading || isDownloadingCsv}
+                  onClick={onDownloadCsv}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B1120] hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isDownloadingCsv ? 'Menyiapkan UTF-8 CSV...' : 'Download CSV'}</span>
+                </button>
+              )}
+            </div>
+          </section>
+
           {/* Dataset Summary Metrics */}
           <section className="grid grid-cols-2 lg:grid-cols-5 gap-4">
             <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-4">
@@ -456,7 +651,7 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
                     Distribusi Label Sentimen Aktual
                   </div>
                   <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                    {report.uniqueSentiments.map((label) => {
+                    {report.uniqueSentiments.slice(0, 20).map((label) => {
                       const count = report.sentimentDistribution[label] ?? 0;
                       const isSuspicious = report.invalidOrRareLabels.includes(label);
                       const checked = selectedLabelsToRemove.includes(label);
@@ -487,6 +682,11 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
                         </label>
                       );
                     })}
+                    {report.uniqueSentiments.length > 20 && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 px-1 pt-1">
+                        Menampilkan 20 dari {formatNumber(report.uniqueSentiments.length)} label unik.
+                      </div>
+                    )}
                   </div>
                   {selectedLabelsToRemove.length > 0 && (
                     <button
@@ -508,7 +708,7 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
                     Distribusi Kategori Aspek Aktual
                   </div>
                   <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                    {report.uniqueAspects.map((asp) => (
+                    {report.uniqueAspects.slice(0, 30).map((asp) => (
                       <div
                         key={asp}
                         className="flex items-center justify-between gap-2 text-xs py-1.5 px-2.5 rounded bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800/80"
@@ -519,6 +719,11 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
                         </span>
                       </div>
                     ))}
+                    {report.uniqueAspects.length > 30 && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 px-1 pt-1">
+                        Menampilkan 30 dari {formatNumber(report.uniqueAspects.length)} aspek unik.
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

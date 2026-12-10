@@ -175,6 +175,21 @@ class DataWorkerClient {
     return this.call({ type: 'QUERY_PREPROCESS_PAGE', ...params });
   }
 
+  getSyncBatch(params: { offset: number; limit: number }): Promise<{
+    rows: Array<{
+      row_number: number;
+      comment: string;
+      preprocess: string;
+      sentiment: string;
+      aspect: string;
+      is_duplicate: boolean;
+    }>;
+    totalRows: number;
+    nextOffset: number;
+  }> {
+    return this.call({ type: 'GET_SYNC_BATCH', ...params });
+  }
+
   prepareTrainingData(params: {
     maxWords: number;
     maxSeqLen: number;
@@ -229,6 +244,77 @@ class DataWorkerClient {
     statusFilter: 'ALL' | 'CORRECT' | 'INCORRECT';
   }): Promise<{ csvText: string; count: number }> {
     return this.call({ type: 'EXPORT_PREDICTIONS_CSV', ...params });
+  }
+
+  loadSupabaseRows(params: {
+    fileName: string;
+    fileSizeBytes?: number;
+    detectedDelimiter?: string;
+    headers?: string[];
+    rows: Array<{
+      comment?: string;
+      preprocess?: string;
+      sentiment?: string;
+      aspect?: string;
+    }>;
+    columnMapping?: Partial<ColumnMapping>;
+  }): Promise<{
+    meta: RawCsvMeta;
+    mapping: ColumnMapping;
+    report: DatasetValidationReport;
+    overview: OverviewSummary;
+    preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
+  }> {
+    return this.call({ type: 'LOAD_SUPABASE_ROWS', ...params });
+  }
+
+  beginSupabaseStream(params: {
+    fileName: string;
+    fileSizeBytes?: number;
+    detectedDelimiter?: string;
+    headers?: string[];
+    expectedRows?: number;
+    columnMapping?: Partial<ColumnMapping>;
+  }): Promise<{ ready: boolean }> {
+    return this.call({ type: 'BEGIN_SUPABASE_STREAM', ...params });
+  }
+
+  pushSupabaseRowChunk(
+    rows: Array<{
+      row_number?: number;
+      comment?: string;
+      preprocess?: string;
+      sentiment?: string;
+      aspect?: string;
+    }>
+  ): Promise<{ loadedCount: number }> {
+    return this.call({ type: 'PUSH_SUPABASE_ROW_CHUNK', rows });
+  }
+
+  finalizeSupabaseStream(
+    onProgress?: (phase: string, progress: number) => void
+  ): Promise<{
+    meta: RawCsvMeta;
+    mapping: ColumnMapping;
+    report: DatasetValidationReport;
+    overview: OverviewSummary;
+    preprocessingSummary: PreprocessingSummary;
+    initialPreviewRows?: ReviewRecord[];
+  }> {
+    return this.call({ type: 'FINALIZE_SUPABASE_STREAM' }, onProgress);
+  }
+
+  exportDatasetCsv(): Promise<{ csvText: string; rowCount: number; fileName: string }> {
+    return this.call({ type: 'EXPORT_DATASET_CSV' });
+  }
+
+  clearPredictions(): Promise<{ cleared: boolean }> {
+    return this.call({ type: 'CLEAR_PREDICTIONS' });
+  }
+
+  clearDataset(): Promise<{ cleared: boolean }> {
+    return this.call({ type: 'CLEAR_DATASET' });
   }
 }
 

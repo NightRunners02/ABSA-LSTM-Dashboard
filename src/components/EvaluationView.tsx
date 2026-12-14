@@ -40,6 +40,18 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
 }) => {
   const { isDark } = useTheme();
   const chart = getChartTheme(isDark);
+  const [chartsReady, setChartsReady] = React.useState(false);
+
+  React.useEffect(() => {
+    let rafId = 0;
+    const timer = setTimeout(() => {
+      rafId = requestAnimationFrame(() => setChartsReady(true));
+    }, 50);
+    return () => {
+      clearTimeout(timer);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   if (!hasDataset) {
     return (
@@ -371,39 +383,45 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
       </div>
 
       {/* 3 Pie Charts */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-6 [content-visibility:auto] [contain-intrinsic-size:auto_280px]">
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
           <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
             Distribusi Sentimen Aktual
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Proporsi label aktual pada data uji</p>
           <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-              <PieChart>
-                <Pie
-                  data={actualPieData}
-                  dataKey="value"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={45}
-                  outerRadius={75}
-                  paddingAngle={2}
-                  stroke={chart.pieStroke}
-                  strokeWidth={1.5}
-                  isAnimationActive={false}
-                >
-                  {actualPieData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
-                  contentStyle={chart.tooltipStyle}
-                />
-                <Legend wrapperStyle={chart.legendStyle} />
-              </PieChart>
-            </ResponsiveContainer>
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <PieChart>
+                  <Pie
+                    data={actualPieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={45}
+                    outerRadius={75}
+                    paddingAngle={2}
+                    stroke={chart.pieStroke}
+                    strokeWidth={1.5}
+                    isAnimationActive={false}
+                  >
+                    {actualPieData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
+                    contentStyle={chart.tooltipStyle}
+                  />
+                  <Legend wrapperStyle={chart.legendStyle} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat grafik...
+              </div>
+            )}
           </div>
         </div>
 
@@ -413,32 +431,38 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Proporsi hasil prediksi model LSTM</p>
           <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-              <PieChart>
-                <Pie
-                  data={predPieData}
-                  dataKey="value"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={45}
-                  outerRadius={75}
-                  paddingAngle={2}
-                  stroke={chart.pieStroke}
-                  strokeWidth={1.5}
-                  isAnimationActive={false}
-                >
-                  {predPieData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(v) => [formatNumber(Number(v ?? 0)), 'Prediksi']}
-                  contentStyle={chart.tooltipStyle}
-                />
-                <Legend wrapperStyle={chart.legendStyle} />
-              </PieChart>
-            </ResponsiveContainer>
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <PieChart>
+                  <Pie
+                    data={predPieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={45}
+                    outerRadius={75}
+                    paddingAngle={2}
+                    stroke={chart.pieStroke}
+                    strokeWidth={1.5}
+                    isAnimationActive={false}
+                  >
+                    {predPieData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(v) => [formatNumber(Number(v ?? 0)), 'Prediksi']}
+                    contentStyle={chart.tooltipStyle}
+                  />
+                  <Legend wrapperStyle={chart.legendStyle} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat grafik...
+              </div>
+            )}
           </div>
         </div>
 
@@ -448,38 +472,44 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
           </h4>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Ketepatan klasifikasi pada testing set</p>
           <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-              <PieChart>
-                <Pie
-                  data={correctnessPieData}
-                  dataKey="value"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={45}
-                  outerRadius={75}
-                  paddingAngle={2}
-                  stroke={chart.pieStroke}
-                  strokeWidth={1.5}
-                  isAnimationActive={false}
-                >
-                  {correctnessPieData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(v) => [formatNumber(Number(v ?? 0)), 'Sampel']}
-                  contentStyle={chart.tooltipStyle}
-                />
-                <Legend wrapperStyle={chart.legendStyle} />
-              </PieChart>
-            </ResponsiveContainer>
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <PieChart>
+                  <Pie
+                    data={correctnessPieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={45}
+                    outerRadius={75}
+                    paddingAngle={2}
+                    stroke={chart.pieStroke}
+                    strokeWidth={1.5}
+                    isAnimationActive={false}
+                  >
+                    {correctnessPieData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} stroke={chart.pieStroke} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(v) => [formatNumber(Number(v ?? 0)), 'Sampel']}
+                    contentStyle={chart.tooltipStyle}
+                  />
+                  <Legend wrapperStyle={chart.legendStyle} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat grafik...
+              </div>
+            )}
           </div>
         </div>
       </section>
 
       {/* 2 Performance Line Charts */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6 [content-visibility:auto] [contain-intrinsic-size:auto_320px]">
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
           <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
             Grafik Model Performance: Training Accuracy vs Validation Accuracy
@@ -488,7 +518,8 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
             Perkembangan akurasi pada setiap epoch selama pelatihan LSTM.
           </p>
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
               <LineChart data={history}>
                 <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
                 <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
@@ -522,7 +553,12 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
                   isAnimationActive={false}
                 />
               </LineChart>
-            </ResponsiveContainer>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat grafik akurasi...
+              </div>
+            )}
           </div>
         </div>
 
@@ -534,36 +570,42 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
             Penurunan nilai categorical cross-entropy loss pada setiap epoch.
           </p>
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-              <LineChart data={history}>
-                <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
-                <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-                <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-                <Tooltip
-                  formatter={(v) => Number(v ?? 0).toFixed(4)}
-                  contentStyle={chart.tooltipStyle}
-                />
-                <Legend wrapperStyle={chart.legendStyle} />
-                <Line
-                  type="monotone"
-                  dataKey="loss"
-                  name="Training Loss"
-                  stroke="#F59E0B"
-                  strokeWidth={2}
-                  dot={{ r: 2 }}
-                  isAnimationActive={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="valLoss"
-                  name="Validation Loss"
-                  stroke="#F43F5E"
-                  strokeWidth={2}
-                  dot={{ r: 2 }}
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <LineChart data={history}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
+                  <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+                  <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+                  <Tooltip
+                    formatter={(v) => Number(v ?? 0).toFixed(4)}
+                    contentStyle={chart.tooltipStyle}
+                  />
+                  <Legend wrapperStyle={chart.legendStyle} />
+                  <Line
+                    type="monotone"
+                    dataKey="loss"
+                    name="Training Loss"
+                    stroke="#F59E0B"
+                    strokeWidth={2}
+                    dot={{ r: 2 }}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="valLoss"
+                    name="Validation Loss"
+                    stroke="#F43F5E"
+                    strokeWidth={2}
+                    dot={{ r: 2 }}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat grafik loss...
+              </div>
+            )}
           </div>
         </div>
       </section>

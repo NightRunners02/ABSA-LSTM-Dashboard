@@ -130,6 +130,9 @@ export const DatasetView: React.FC<DatasetViewProps> = React.memo(({
         setPageRows(res.rows);
         setTotalFiltered(res.totalFiltered);
         setTotalPages(res.totalPages);
+        if (res.page && res.page !== page) {
+          setPage(res.page);
+        }
       })
       .catch((err) => {
         console.error('Query dataset page failed:', err);

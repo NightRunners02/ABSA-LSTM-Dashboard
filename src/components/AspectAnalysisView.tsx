@@ -54,6 +54,7 @@ interface AspectStackedBarCardProps {
   hasArtifact: boolean;
   isDark: boolean;
   chart: ChartThemeType;
+  chartsReady: boolean;
 }
 
 const AspectStackedBarCard = React.memo<AspectStackedBarCardProps>(({
@@ -63,6 +64,7 @@ const AspectStackedBarCard = React.memo<AspectStackedBarCardProps>(({
   hasArtifact,
   isDark,
   chart,
+  chartsReady,
 }) => (
   <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
     <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
@@ -72,30 +74,36 @@ const AspectStackedBarCard = React.memo<AspectStackedBarCardProps>(({
       Perbandingan jumlah ulasan positif dan negatif untuk setiap aspek ({distributionSource === 'predicted' && hasArtifact ? 'Prediksi Testing Set' : 'Dataset Aktual'}).
     </p>
     <div className="h-72 w-full">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-        <BarChart data={stackedData} margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
-          <XAxis
-            dataKey="aspect"
-            tick={{ fill: chart.tickFill, fontSize: 11 }}
-            stroke={chart.axisStroke}
-          />
-          <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-          <Tooltip contentStyle={chart.tooltipStyle} />
-          <Legend wrapperStyle={chart.legendStyle} />
-          {labels.map((label) => (
-            <Bar
-              key={label}
-              dataKey={label}
-              stackId="sentiment"
-              fill={getSentimentColor(label)}
-              stroke={!isDark && isNeutralLabel(label) ? '#94A3B8' : undefined}
-              strokeWidth={!isDark && isNeutralLabel(label) ? 1 : 0}
-              isAnimationActive={false}
+      {chartsReady ? (
+        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+          <BarChart data={stackedData} margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
+            <XAxis
+              dataKey="aspect"
+              tick={{ fill: chart.tickFill, fontSize: 11 }}
+              stroke={chart.axisStroke}
             />
-          ))}
-        </BarChart>
-      </ResponsiveContainer>
+            <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+            <Tooltip contentStyle={chart.tooltipStyle} />
+            <Legend wrapperStyle={chart.legendStyle} />
+            {labels.map((label) => (
+              <Bar
+                key={label}
+                dataKey={label}
+                stackId="sentiment"
+                fill={getSentimentColor(label)}
+                stroke={!isDark && isNeutralLabel(label) ? '#94A3B8' : undefined}
+                strokeWidth={!isDark && isNeutralLabel(label) ? 1 : 0}
+                isAnimationActive={false}
+              />
+            ))}
+          </BarChart>
+        </ResponsiveContainer>
+      ) : (
+        <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+          Memuat grafik...
+        </div>
+      )}
     </div>
   </section>
 ));
@@ -110,12 +118,14 @@ interface AspectMetricBarCardProps {
   }>;
   hasArtifact: boolean;
   chart: ChartThemeType;
+  chartsReady: boolean;
 }
 
 const AspectMetricBarCard = React.memo<AspectMetricBarCardProps>(({
   metricBarData,
   hasArtifact,
   chart,
+  chartsReady,
 }) => (
   <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
     <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
@@ -126,31 +136,37 @@ const AspectMetricBarCard = React.memo<AspectMetricBarCardProps>(({
     </p>
     <div className="h-72 w-full">
       {hasArtifact ? (
-        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-          <BarChart data={metricBarData} margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
-            <XAxis
-              dataKey="aspect"
-              tick={{ fill: chart.tickFill, fontSize: 11 }}
-              stroke={chart.axisStroke}
-            />
-            <YAxis
-              domain={[0, 100]}
-              tickFormatter={(v: number) => `${v}%`}
-              tick={{ fill: chart.tickFill, fontSize: 11 }}
-              stroke={chart.axisStroke}
-            />
-            <Tooltip
-              formatter={(v) => `${Number(v ?? 0)}%`}
-              contentStyle={chart.tooltipStyle}
-            />
-            <Legend wrapperStyle={chart.legendStyle} />
-            <Bar dataKey="Accuracy" fill="#10B981" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-            <Bar dataKey="Precision" fill="#3B82F6" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-            <Bar dataKey="Recall" fill="#F59E0B" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-            <Bar dataKey="F1-Score" fill="#8B5CF6" radius={[3, 3, 0, 0]} isAnimationActive={false} />
-          </BarChart>
-        </ResponsiveContainer>
+        chartsReady ? (
+          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+            <BarChart data={metricBarData} margin={{ top: 8, right: 12, left: 0, bottom: 20 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
+              <XAxis
+                dataKey="aspect"
+                tick={{ fill: chart.tickFill, fontSize: 11 }}
+                stroke={chart.axisStroke}
+              />
+              <YAxis
+                domain={[0, 100]}
+                tickFormatter={(v: number) => `${v}%`}
+                tick={{ fill: chart.tickFill, fontSize: 11 }}
+                stroke={chart.axisStroke}
+              />
+              <Tooltip
+                formatter={(v) => `${Number(v ?? 0)}%`}
+                contentStyle={chart.tooltipStyle}
+              />
+              <Legend wrapperStyle={chart.legendStyle} />
+              <Bar dataKey="Accuracy" fill="#10B981" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="Precision" fill="#3B82F6" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="Recall" fill="#F59E0B" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="F1-Score" fill="#8B5CF6" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+            </BarChart>
+          </ResponsiveContainer>
+        ) : (
+          <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+            Memuat grafik...
+          </div>
+        )
       ) : (
         <div className="h-full flex items-center justify-center text-xs text-slate-500">
           Latih model ABSA-LSTM terlebih dahulu untuk menampilkan metrik evaluasi per aspek
@@ -163,9 +179,10 @@ const AspectMetricBarCard = React.memo<AspectMetricBarCardProps>(({
 interface AspectSharePieCardProps {
   aspectSharePie: Array<{ name: string; value: number; color: string; fill: string }>;
   chart: ChartThemeType;
+  chartsReady: boolean;
 }
 
-const AspectSharePieCard = React.memo<AspectSharePieCardProps>(({ aspectSharePie, chart }) => (
+const AspectSharePieCard = React.memo<AspectSharePieCardProps>(({ aspectSharePie, chart, chartsReady }) => (
   <section className="xl:col-span-3 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
     <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
       Pie Chart: Proporsi Aspek
@@ -174,32 +191,38 @@ const AspectSharePieCard = React.memo<AspectSharePieCardProps>(({ aspectSharePie
       Distribusi jumlah ulasan antar aspek
     </p>
     <div className="h-60 w-full">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-        <PieChart>
-          <Pie
-            data={aspectSharePie}
-            dataKey="value"
-            nameKey="name"
-            cx="50%"
-            cy="50%"
-            innerRadius={42}
-            outerRadius={72}
-            paddingAngle={2}
-            stroke={chart.pieStroke}
-            strokeWidth={1.5}
-            isAnimationActive={false}
-          >
-            {aspectSharePie.map((e) => (
-              <Cell key={e.name} fill={e.color} stroke={chart.pieStroke} />
-            ))}
-          </Pie>
-          <Tooltip
-            formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
-            contentStyle={chart.tooltipStyle}
-          />
-          <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
-        </PieChart>
-      </ResponsiveContainer>
+      {chartsReady ? (
+        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+          <PieChart>
+            <Pie
+              data={aspectSharePie}
+              dataKey="value"
+              nameKey="name"
+              cx="50%"
+              cy="50%"
+              innerRadius={42}
+              outerRadius={72}
+              paddingAngle={2}
+              stroke={chart.pieStroke}
+              strokeWidth={1.5}
+              isAnimationActive={false}
+            >
+              {aspectSharePie.map((e) => (
+                <Cell key={e.name} fill={e.color} stroke={chart.pieStroke} />
+              ))}
+            </Pie>
+            <Tooltip
+              formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
+              contentStyle={chart.tooltipStyle}
+            />
+            <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
+          </PieChart>
+        </ResponsiveContainer>
+      ) : (
+        <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+          Memuat grafik...
+        </div>
+      )}
     </div>
   </section>
 ));
@@ -210,6 +233,7 @@ interface SelectedAspectPieCardProps {
   onSelectAspect: (name: string) => void;
   selectedAspectSentimentPie: Array<{ name: string; value: number; color: string; fill: string }>;
   chart: ChartThemeType;
+  chartsReady: boolean;
 }
 
 const SelectedAspectPieCard = React.memo<SelectedAspectPieCardProps>(({
@@ -218,6 +242,7 @@ const SelectedAspectPieCard = React.memo<SelectedAspectPieCardProps>(({
   onSelectAspect,
   selectedAspectSentimentPie,
   chart,
+  chartsReady,
 }) => (
   <section className="xl:col-span-3 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
     <div className="flex items-center justify-between gap-2 mb-3">
@@ -241,32 +266,38 @@ const SelectedAspectPieCard = React.memo<SelectedAspectPieCardProps>(({
     </div>
 
     <div className="h-60 w-full">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-        <PieChart>
-          <Pie
-            data={selectedAspectSentimentPie}
-            dataKey="value"
-            nameKey="name"
-            cx="50%"
-            cy="50%"
-            innerRadius={42}
-            outerRadius={72}
-            paddingAngle={2}
-            stroke={chart.pieStroke}
-            strokeWidth={2}
-            isAnimationActive={false}
-          >
-            {selectedAspectSentimentPie.map((e) => (
-              <Cell key={e.name} fill={e.fill} stroke={chart.pieStroke} />
-            ))}
-          </Pie>
-          <Tooltip
-            formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
-            contentStyle={chart.tooltipStyle}
-          />
-          <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
-        </PieChart>
-      </ResponsiveContainer>
+      {chartsReady ? (
+        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+          <PieChart>
+            <Pie
+              data={selectedAspectSentimentPie}
+              dataKey="value"
+              nameKey="name"
+              cx="50%"
+              cy="50%"
+              innerRadius={42}
+              outerRadius={72}
+              paddingAngle={2}
+              stroke={chart.pieStroke}
+              strokeWidth={2}
+              isAnimationActive={false}
+            >
+              {selectedAspectSentimentPie.map((e) => (
+                <Cell key={e.name} fill={e.fill} stroke={chart.pieStroke} />
+              ))}
+            </Pie>
+            <Tooltip
+              formatter={(v) => [formatNumber(Number(v ?? 0)), 'Ulasan']}
+              contentStyle={chart.tooltipStyle}
+            />
+            <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
+          </PieChart>
+        </ResponsiveContainer>
+      ) : (
+        <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+          Memuat grafik...
+        </div>
+      )}
     </div>
   </section>
 ));
@@ -285,6 +316,18 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
   const [distributionSource, setDistributionSource] = useState<'dataset' | 'predicted'>(
     'dataset'
   );
+  const [chartsReady, setChartsReady] = useState(false);
+
+  React.useEffect(() => {
+    let rafId = 0;
+    const timer = setTimeout(() => {
+      rafId = requestAnimationFrame(() => setChartsReady(true));
+    }, 50);
+    return () => {
+      clearTimeout(timer);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   const aspectRows = useMemo<AspectEvaluation[]>(() => {
     if (artifact) {
@@ -554,18 +597,20 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
           hasArtifact={hasArtifact}
           isDark={isDark}
           chart={chart}
+          chartsReady={chartsReady}
         />
 
         <AspectMetricBarCard
           metricBarData={metricBarData}
           hasArtifact={hasArtifact}
           chart={chart}
+          chartsReady={chartsReady}
         />
       </div>
 
       {/* Pie Charts + Heatmap */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 [content-visibility:auto] [contain-intrinsic-size:auto_320px]">
-        <AspectSharePieCard aspectSharePie={aspectSharePie} chart={chart} />
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <AspectSharePieCard aspectSharePie={aspectSharePie} chart={chart} chartsReady={chartsReady} />
 
         <SelectedAspectPieCard
           activeAspectName={activeAspectName}
@@ -573,6 +618,7 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
           onSelectAspect={setSelectedAspect}
           selectedAspectSentimentPie={selectedAspectSentimentPie}
           chart={chart}
+          chartsReady={chartsReady}
         />
 
         {/* Heatmap Matrix: Aspect x Polarity & Evaluation Metrics */}

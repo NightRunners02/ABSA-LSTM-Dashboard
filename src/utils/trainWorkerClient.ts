@@ -7,6 +7,10 @@ import {
   SerializedTfModel,
   TrainedModelArtifact,
 } from '../types/absa';
+import {
+  serializeTfModel,
+  trainAndEvaluateFromPreparedPayload,
+} from './absaModel';
 
 function isSafariBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -82,30 +86,27 @@ class TrainWorkerClient {
     const allowCpuFallback = !canMainWebGL;
 
     let activePrepared = prepared;
+    let fallbackRestored = false;
 
     if (typeof Worker !== 'undefined' && (canWorkerWebGL2 || allowCpuFallback)) {
-      try {
-        const result = await this.runInWorker({
-          prepared: activePrepared,
-          config,
-          preprocessingConfig,
-          allowCpuFallback,
-          onEpochEnd,
-          onBatchProgress,
-          onPhaseChange,
-          onFallbackPrepared: (restored) => {
-            activePrepared = restored;
-          },
-        });
-        if (result !== null) {
-          return result;
-        }
-      } catch (err) {
-        // Only fall back if worker failed before training (or if not cancelled)
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!/FALLBACK_MAIN|worker/i.test(msg)) {
-          throw err;
-        }
+      const result = await this.runInWorker({
+        prepared: activePrepared,
+        config,
+        preprocessingConfig,
+        allowCpuFallback,
+        onEpochEnd,
+        onBatchProgress,
+        onPhaseChange,
+        onFallbackPrepared: (restored) => {
+          activePrepared = restored;
+          fallbackRestored = true;
+        },
+      });
+      if (result !== null) {
+        return result;
+      }
+      if (!fallbackRestored) {
+        throw new Error('Worker training berhenti tanpa mengembalikan payload data.');
       }
     }
 
@@ -113,25 +114,28 @@ class TrainWorkerClient {
     const cancelSignal = { cancelled: false };
     this.activeCancelSignal = cancelSignal;
 
-    const { serializeTfModel, trainAndEvaluateFromPreparedPayload } = await import('./absaModel');
-    const res = await trainAndEvaluateFromPreparedPayload({
-      prepared: activePrepared,
-      config,
-      preprocessingConfig,
-      isWorker: false,
-      cancelSignal,
-      onPhaseChange,
-      onBatchProgress,
-      onEpochEnd,
-    });
-    const serializedModel = await serializeTfModel(res.model);
-    res.model.dispose();
-    return {
-      artifact: res.artifact,
-      predLabelIds: res.predLabelIds,
-      predConfidences: res.predConfidences,
-      serializedModel,
-    };
+    try {
+      const res = await trainAndEvaluateFromPreparedPayload({
+        prepared: activePrepared,
+        config,
+        preprocessingConfig,
+        isWorker: false,
+        cancelSignal,
+        onPhaseChange,
+        onBatchProgress,
+        onEpochEnd,
+      });
+      const serializedModel = await serializeTfModel(res.model);
+      res.model.dispose();
+      return {
+        artifact: res.artifact,
+        predLabelIds: res.predLabelIds,
+        predConfidences: res.predConfidences,
+        serializedModel,
+      };
+    } finally {
+      this.activeCancelSignal = null;
+    }
   }
 
   private runInWorker(params: {

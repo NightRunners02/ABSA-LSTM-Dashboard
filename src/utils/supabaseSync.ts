@@ -2006,6 +2006,10 @@ export async function saveTrainedModelToSupabase(params: {
       weightsStoragePath = path;
     } else if (serializedModel.weightData.byteLength <= 4 * 1024 * 1024) {
       weightsBase64 = arrayBufferToBase64(serializedModel.weightData);
+    } else {
+      throw new Error(
+        `Gagal mengunggah bobot model (${(serializedModel.weightData.byteLength / (1024 * 1024)).toFixed(2)} MB) ke Supabase Storage: ${uploadErr.message}`
+      );
     }
   }
 
@@ -2046,7 +2050,13 @@ export async function saveTrainedModelToSupabase(params: {
   };
 
   if (overwriteExistingId) {
-    await client.from('absa_training_runs').update(legacyPayload).eq('id', modelId);
+    const { error: legUpdErr } = await client
+      .from('absa_training_runs')
+      .update(legacyPayload)
+      .eq('id', modelId);
+    if (legUpdErr && legUpdErr.code !== 'PGRST205') {
+      throw new Error(legUpdErr.message || 'Gagal memperbarui riwayat training di Supabase.');
+    }
   } else {
     const { error: legErr } = await client.from('absa_training_runs').insert(legacyPayload);
     if (legErr) {
@@ -2165,9 +2175,12 @@ export async function saveTrainedModelToSupabase(params: {
         .update(extendedModelPayload)
         .eq('id', modelId);
       if (tmUpd.error && /speed_preset|stop_reason|best_val_metric/i.test(tmUpd.error.message)) {
-        await client.from('trained_models').update(baseModelPayload).eq('id', modelId);
+        tmUpd = await client.from('trained_models').update(baseModelPayload).eq('id', modelId);
       }
-      await client
+      if (tmUpd.error && tmUpd.error.code !== 'PGRST205') {
+        throw new Error(tmUpd.error.message || 'Gagal memperbarui metadata model di Supabase.');
+      }
+      const mmUpd = await client
         .from('model_metrics')
         .update({
           session_id: sessionId,
@@ -2188,12 +2201,18 @@ export async function saveTrainedModelToSupabase(params: {
           evaluation_payload: artifact.evaluation,
         })
         .eq('model_id', modelId);
+      if (mmUpd.error && mmUpd.error.code !== 'PGRST205') {
+        throw new Error(mmUpd.error.message || 'Gagal memperbarui metrik model di Supabase.');
+      }
     } else {
       let tmIns = await client.from('trained_models').insert(extendedModelPayload);
       if (tmIns.error && /speed_preset|stop_reason|best_val_metric/i.test(tmIns.error.message)) {
-        await client.from('trained_models').insert(baseModelPayload);
+        tmIns = await client.from('trained_models').insert(baseModelPayload);
       }
-      await client.from('model_metrics').insert({
+      if (tmIns.error && tmIns.error.code !== 'PGRST205') {
+        throw new Error(tmIns.error.message || 'Gagal menyimpan metadata model di Supabase.');
+      }
+      const mmIns = await client.from('model_metrics').insert({
         model_id: modelId,
         session_id: sessionId,
         dataset_id: datasetId,
@@ -2212,7 +2231,12 @@ export async function saveTrainedModelToSupabase(params: {
         aspect_evaluations: artifact.evaluation.aspectEvaluations,
         evaluation_payload: artifact.evaluation,
       });
+      if (mmIns.error && mmIns.error.code !== 'PGRST205') {
+        throw new Error(mmIns.error.message || 'Gagal menyimpan metrik model di Supabase.');
+      }
     }
+  } else if (cfgRes.error && cfgRes.error.code !== 'PGRST205') {
+    throw new Error(cfgRes.error.message || 'Gagal menyimpan konfigurasi training ke Supabase.');
   }
 
   return {
@@ -2976,41 +3000,43 @@ export async function deleteDatasetFromSupabase(params: {
     );
   }
 
-  // Priority 1: Coordinated Edge Function deletion (Storage CSV + Model artifacts + Cascade DB atomically)
-  try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('delete-dataset', {
-      body: {
-        datasetId: dataset.id,
-        confirmWithModels,
-      },
-    });
-    if (!fnErr && fnData && fnData.success) {
-      return {
-        deletedDatasetId: String(fnData.deleted_dataset_id || dataset.id),
-        fileName: String(fnData.file_name || dataset.fileName),
-        removedStorageCount: Number(fnData.removedStorageCount ?? 0),
-        deletedModelsCount: Number(fnData.deleted_models_count ?? 0),
-        deletedSessionsCount: Number(fnData.deleted_sessions_count ?? 0),
-        deletedConfigsCount: Number(fnData.deleted_configs_count ?? 0),
-        deletedCounts: fnData.deleted_counts ?? undefined,
-        verifiedClean: Boolean(fnData.verified_clean ?? true),
-      };
-    }
-    if (fnData && typeof fnData === 'object' && fnData.failedStage) {
-      const stage = fnData.failedStage as DatasetDeletionStageError['stage'];
-      if (stage === 'storage' || stage === 'verification') {
-        throw new DatasetDeletionStageError(
-          stage,
-          String(fnData.error || 'Gagal menghapus dataset di Edge Function.'),
-          Boolean(fnData.retryable ?? true)
-        );
+  // Priority 1: Coordinated Edge Function deletion (when explicitly enabled)
+  if (import.meta.env.VITE_USE_SUPABASE_EDGE_FUNCTIONS === 'true') {
+    try {
+      const { data: fnData, error: fnErr } = await client.functions.invoke('delete-dataset', {
+        body: {
+          datasetId: dataset.id,
+          confirmWithModels,
+        },
+      });
+      if (!fnErr && fnData && fnData.success) {
+        return {
+          deletedDatasetId: String(fnData.deleted_dataset_id || dataset.id),
+          fileName: String(fnData.file_name || dataset.fileName),
+          removedStorageCount: Number(fnData.removedStorageCount ?? 0),
+          deletedModelsCount: Number(fnData.deleted_models_count ?? 0),
+          deletedSessionsCount: Number(fnData.deleted_sessions_count ?? 0),
+          deletedConfigsCount: Number(fnData.deleted_configs_count ?? 0),
+          deletedCounts: fnData.deleted_counts ?? undefined,
+          verifiedClean: Boolean(fnData.verified_clean ?? true),
+        };
       }
+      if (fnData && typeof fnData === 'object' && fnData.failedStage) {
+        const stage = fnData.failedStage as DatasetDeletionStageError['stage'];
+        if (stage === 'storage' || stage === 'verification') {
+          throw new DatasetDeletionStageError(
+            stage,
+            String(fnData.error || 'Gagal menghapus dataset di Edge Function.'),
+            Boolean(fnData.retryable ?? true)
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof DatasetDeletionStageError) {
+        throw err;
+      }
+      // Edge Function may not be deployed yet -> continue with coordinated Storage-first + RPC/REST cascade cleanup
     }
-  } catch (err) {
-    if (err instanceof DatasetDeletionStageError) {
-      throw err;
-    }
-    // Edge Function may not be deployed yet -> continue with coordinated Storage-first + RPC/REST cascade cleanup
   }
 
   // Stage 1: Inspect full FK chain & enforce confirmation if related models/sessions/configs exist
@@ -3114,7 +3140,14 @@ export async function deleteDatasetFromSupabase(params: {
       'verify_dataset_completely_deleted',
       { p_dataset_id: dataset.id }
     );
-    if (!verifyErr && verifyRes && typeof verifyRes === 'object' && verifyRes.is_clean === false) {
+    if (
+      !verifyErr &&
+      verifyRes &&
+      typeof verifyRes === 'object' &&
+      (verifyRes.is_completely_clean === false ||
+        verifyRes.is_clean === false ||
+        Number(verifyRes.remaining_total ?? 0) > 0)
+    ) {
       throw new DatasetDeletionStageError(
         'verification',
         'Verifikasi database mendeteksi sebagian data belum terhapus sepenuhnya. Silakan coba lagi.',
@@ -3235,20 +3268,22 @@ export async function deleteSavedModelFromSupabase(
   }
   const client = supabase;
 
-  // Priority 1: Coordinated Edge Function deletion (model Storage artifacts + single-model DB delete)
-  try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('delete-model', {
-      body: { modelId: summary.id },
-    });
-    if (!fnErr && fnData && fnData.success) {
-      return {
-        deletedModelId: String(fnData.deleted_model_id || summary.id),
-        modelName: String(fnData.model_name || summary.modelName),
-        removedStorageCount: Number(fnData.removedStorageCount ?? 0),
-      };
+  // Priority 1: Coordinated Edge Function deletion (when explicitly enabled)
+  if (import.meta.env.VITE_USE_SUPABASE_EDGE_FUNCTIONS === 'true') {
+    try {
+      const { data: fnData, error: fnErr } = await client.functions.invoke('delete-model', {
+        body: { modelId: summary.id },
+      });
+      if (!fnErr && fnData && fnData.success) {
+        return {
+          deletedModelId: String(fnData.deleted_model_id || summary.id),
+          modelName: String(fnData.model_name || summary.modelName),
+          removedStorageCount: Number(fnData.removedStorageCount ?? 0),
+        };
+      }
+    } catch {
+      // Edge Function may not be deployed yet -> continue with Storage-first + RPC/REST delete
     }
-  } catch {
-    // Edge Function may not be deployed yet -> continue with Storage-first + RPC/REST delete
   }
 
   // Step 1: Collect physical artifact paths ONLY for this single model

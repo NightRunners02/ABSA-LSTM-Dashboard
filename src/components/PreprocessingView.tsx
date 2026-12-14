@@ -51,7 +51,27 @@ export const PreprocessingView: React.FC<PreprocessingViewProps> = React.memo(({
     record: ReviewRecord;
     stages: PreprocessingStages;
   } | null>(null);
+  const [chartsReady, setChartsReady] = useState(false);
   const pageSize = 10;
+
+  useEffect(() => {
+    let rafId = 0;
+    const timer = setTimeout(() => {
+      rafId = requestAnimationFrame(() => setChartsReady(true));
+    }, 50);
+    return () => {
+      clearTimeout(timer);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (totalDatasetRows > 0 && sampleIndex >= totalDatasetRows) {
+      setSampleIndex(totalDatasetRows - 1);
+    } else if (totalDatasetRows === 0 && sampleIndex !== 0) {
+      setSampleIndex(0);
+    }
+  }, [totalDatasetRows, sampleIndex]);
 
   useEffect(() => {
     if (totalDatasetRows === 0 || !summary) return;
@@ -67,6 +87,9 @@ export const PreprocessingView: React.FC<PreprocessingViewProps> = React.memo(({
         if (cancelled) return;
         setPageRows(res.rows);
         setTotalPages(res.totalPages);
+        if (res.page && res.page !== tablePage) {
+          setTablePage(res.page);
+        }
         setInspected(res.inspectSample);
       })
       .catch((err) => {
@@ -265,28 +288,34 @@ export const PreprocessingView: React.FC<PreprocessingViewProps> = React.memo(({
               18 kata yang paling sering muncul pada korpus hasil tokenisasi aktual.
             </p>
             <div className="h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-                <BarChart
-                  data={summary.topVocab.slice(0, 18)}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 28 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
-                  <XAxis
-                    dataKey="token"
-                    tick={{ fill: chart.tickFill, fontSize: 11 }}
-                    angle={-35}
-                    textAnchor="end"
-                    interval={0}
-                    stroke={chart.axisStroke}
-                  />
-                  <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-                  <Tooltip
-                    formatter={(v) => [formatNumber(Number(v ?? 0)), 'Frekuensi']}
-                    contentStyle={chart.tooltipStyle}
-                  />
-                  <Bar dataKey="count" name="Frekuensi" fill="#3B82F6" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                </BarChart>
-              </ResponsiveContainer>
+              {chartsReady ? (
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                  <BarChart
+                    data={summary.topVocab.slice(0, 18)}
+                    margin={{ top: 8, right: 12, left: 0, bottom: 28 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} vertical={false} />
+                    <XAxis
+                      dataKey="token"
+                      tick={{ fill: chart.tickFill, fontSize: 11 }}
+                      angle={-35}
+                      textAnchor="end"
+                      interval={0}
+                      stroke={chart.axisStroke}
+                    />
+                    <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+                    <Tooltip
+                      formatter={(v) => [formatNumber(Number(v ?? 0)), 'Frekuensi']}
+                      contentStyle={chart.tooltipStyle}
+                    />
+                    <Bar dataKey="count" name="Frekuensi" fill="#3B82F6" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                  Memuat grafik token...
+                </div>
+              )}
             </div>
           </div>
         </section>

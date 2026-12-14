@@ -49,8 +49,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
   const [chartsReady, setChartsReady] = React.useState(false);
 
   React.useEffect(() => {
-    const timer = setTimeout(() => setChartsReady(true), 60);
-    return () => clearTimeout(timer);
+    let rafId = 0;
+    const timer = setTimeout(() => {
+      rafId = requestAnimationFrame(() => setChartsReady(true));
+    }, 60);
+    return () => {
+      clearTimeout(timer);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const topSentiments = useMemo(
@@ -428,7 +434,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
           )}
         </section>
 
-        <section className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style] [content-visibility:auto] [contain-intrinsic-size:auto_300px]">
+        <section className="lg:col-span-6 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
           <div className="flex items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -452,7 +458,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
 
           <div className="h-60 w-full">
             {artifact && artifact.history.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+              chartsReady ? (
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
                 <LineChart data={artifact.history}>
                   <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
                   <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
@@ -487,6 +494,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
                   />
                 </LineChart>
               </ResponsiveContainer>
+              ) : (
+                <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                  Memuat kurva performa...
+                </div>
+              )
             ) : (
               <div className="h-full border border-dashed border-slate-300 dark:border-slate-800 rounded-lg flex flex-col items-center justify-center text-center p-4">
                 <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">

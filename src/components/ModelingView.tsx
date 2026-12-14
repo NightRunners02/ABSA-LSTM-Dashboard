@@ -1104,102 +1104,129 @@ const LiveTrainingMonitor = React.memo<{
 const LiveTrainingCharts = React.memo<{
   activeHistory: EpochMetric[];
   chart: ChartThemeType;
-}>(({ activeHistory, chart }) => (
-  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
-      <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
-        Training vs Validation Accuracy
-      </h4>
-      <div className="h-56 w-full">
-        {activeHistory.length > 0 ? (
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-            <LineChart data={activeHistory}>
-              <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
-              <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-              <YAxis
-                domain={[0, 1]}
-                tickFormatter={(v: number) => `${Math.round(v * 100)}%`}
-                tick={{ fill: chart.tickFill, fontSize: 11 }}
-                stroke={chart.axisStroke}
-              />
-              <Tooltip
-                formatter={(v) => formatPercent(Number(v ?? 0))}
-                contentStyle={chart.tooltipStyle}
-              />
-              <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
-              <Line
-                type="monotone"
-                dataKey="acc"
-                name="Train Acc"
-                stroke="#10B981"
-                strokeWidth={2}
-                dot={false}
-                isAnimationActive={false}
-              />
-              <Line
-                type="monotone"
-                dataKey="valAcc"
-                name="Val Acc"
-                stroke="#3B82F6"
-                strokeWidth={2}
-                dot={false}
-                isAnimationActive={false}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        ) : (
-          <div className="h-full flex items-center justify-center text-xs text-slate-500">
-            Kurva akurasi akan muncul saat epoch pertama selesai
-          </div>
-        )}
-      </div>
-    </div>
+}>(({ activeHistory, chart }) => {
+  const [chartsReady, setChartsReady] = React.useState(false);
 
-    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
-      <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
-        Training vs Validation Loss
-      </h4>
-      <div className="h-56 w-full">
-        {activeHistory.length > 0 ? (
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
-            <LineChart data={activeHistory}>
-              <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
-              <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-              <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
-              <Tooltip
-                formatter={(v) => Number(v ?? 0).toFixed(4)}
-                contentStyle={chart.tooltipStyle}
-              />
-              <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
-              <Line
-                type="monotone"
-                dataKey="loss"
-                name="Train Loss"
-                stroke="#F59E0B"
-                strokeWidth={2}
-                dot={false}
-                isAnimationActive={false}
-              />
-              <Line
-                type="monotone"
-                dataKey="valLoss"
-                name="Val Loss"
-                stroke="#F43F5E"
-                strokeWidth={2}
-                dot={false}
-                isAnimationActive={false}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        ) : (
-          <div className="h-full flex items-center justify-center text-xs text-slate-500">
-            Kurva loss akan muncul saat epoch pertama selesai
-          </div>
-        )}
+  React.useEffect(() => {
+    let rafId = 0;
+    const timer = setTimeout(() => {
+      rafId = requestAnimationFrame(() => setChartsReady(true));
+    }, 50);
+    return () => {
+      clearTimeout(timer);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
+        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
+          Training vs Validation Accuracy
+        </h4>
+        <div className="h-56 w-full">
+          {activeHistory.length > 0 ? (
+            chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <LineChart data={activeHistory}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
+                  <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+                  <YAxis
+                    domain={[0, 1]}
+                    tickFormatter={(v: number) => `${Math.round(v * 100)}%`}
+                    tick={{ fill: chart.tickFill, fontSize: 11 }}
+                    stroke={chart.axisStroke}
+                  />
+                  <Tooltip
+                    formatter={(v) => formatPercent(Number(v ?? 0))}
+                    contentStyle={chart.tooltipStyle}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
+                  <Line
+                    type="monotone"
+                    dataKey="acc"
+                    name="Train Acc"
+                    stroke="#10B981"
+                    strokeWidth={2}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="valAcc"
+                    name="Val Acc"
+                    stroke="#3B82F6"
+                    strokeWidth={2}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat kurva akurasi...
+              </div>
+            )
+          ) : (
+            <div className="h-full flex items-center justify-center text-xs text-slate-500">
+              Kurva akurasi akan muncul saat epoch pertama selesai
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-5 [contain:layout_style]">
+        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
+          Training vs Validation Loss
+        </h4>
+        <div className="h-56 w-full">
+          {activeHistory.length > 0 ? (
+            chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={180} debounce={300}>
+                <LineChart data={activeHistory}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={chart.gridStroke} />
+                  <XAxis dataKey="epoch" tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+                  <YAxis tick={{ fill: chart.tickFill, fontSize: 11 }} stroke={chart.axisStroke} />
+                  <Tooltip
+                    formatter={(v) => Number(v ?? 0).toFixed(4)}
+                    contentStyle={chart.tooltipStyle}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px', color: chart.legendStyle.color }} />
+                  <Line
+                    type="monotone"
+                    dataKey="loss"
+                    name="Train Loss"
+                    stroke="#F59E0B"
+                    strokeWidth={2}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="valLoss"
+                    name="Val Loss"
+                    stroke="#F43F5E"
+                    strokeWidth={2}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 bg-slate-50 dark:bg-[#0B1120] rounded-lg">
+                Memuat kurva loss...
+              </div>
+            )
+          ) : (
+            <div className="h-full flex items-center justify-center text-xs text-slate-500">
+              Kurva loss akan muncul saat epoch pertama selesai
+            </div>
+          )}
+        </div>
       </div>
     </div>
-  </div>
-));
+  );
+});
 
 const TrainingRunsTable = React.memo<{ trainingRuns: TrainedModelArtifact[] }>(({ trainingRuns }) => {
   if (trainingRuns.length === 0) return null;
@@ -1235,7 +1262,7 @@ const TrainingRunsTable = React.memo<{ trainingRuns: TrainedModelArtifact[] }>((
             {trainingRuns.map((run, idx) => {
               const badge = getStopReasonBadge(run.stopReason, run.earlyStoppedEpoch);
               return (
-                <tr key={run.trainedAt} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                <tr key={`${run.trainedAt}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
                   <td className="py-3 px-4 font-mono text-slate-800 dark:text-slate-200 whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">
                       {idx === 0 && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />}
@@ -1347,6 +1374,8 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
   }, []);
 
   React.useEffect(() => {
+    setSimResult(null);
+    setSimError(null);
     if (trainedArtifact) {
       const base = (trainedArtifact.datasetName || activeDatasetName || 'absa_dataset')
         .replace(/\.csv$/i, '')

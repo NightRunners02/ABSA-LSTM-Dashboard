@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as tf from '@tensorflow/tfjs';
 import { Play, Sparkles } from 'lucide-react';
 import { TrainedModelArtifact } from '../types/absa';
@@ -39,6 +39,11 @@ export const SimulationView: React.FC<SimulationViewProps> = React.memo(({
     tokens: string[];
     sequence: number[];
   } | null>(null);
+
+  useEffect(() => {
+    setResult(null);
+    setPredictionError(null);
+  }, [artifact]);
 
   if (!hasDataset) {
     return (

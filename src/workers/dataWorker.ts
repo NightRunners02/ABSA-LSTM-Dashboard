@@ -383,39 +383,25 @@ function recomputePreprocessing(
     const usePre = cfg.inputSource === 'prefer_preprocess' && pre.length > 0;
     const rawText = usePre ? pre : com;
 
-    let finalText = rawText;
-    let tokenCount = 0;
-    if (usePre && !cfg.stemming) {
-      finalText = cfg.caseFolding ? rawText.toLowerCase() : rawText;
-      if (finalText.length > 0) {
-        tokenCount = 1;
-        let sp = finalText.indexOf(' ');
-        while (sp !== -1) {
-          tokenCount++;
-          sp = finalText.indexOf(' ', sp + 1);
-        }
+    let res = fastPreprocessRow(rawText, cfg, usePre);
+    if (res.tokenCount === 0 && usePre && rawText.length > 0) {
+      const fallback = fastPreprocessRow(
+        rawText,
+        {
+          ...cfg,
+          stopwordRemoval: false,
+          stemming: false,
+          normalization: false,
+          removeNumbers: false,
+        },
+        true
+      );
+      if (fallback.tokenCount > 0) {
+        res = fallback;
       }
-    } else {
-      let res = fastPreprocessRow(rawText, cfg, usePre);
-      if (res.tokenCount === 0 && usePre && rawText.length > 0) {
-        const fallback = fastPreprocessRow(
-          rawText,
-          {
-            ...cfg,
-            stopwordRemoval: false,
-            stemming: false,
-            normalization: false,
-            removeNumbers: false,
-          },
-          true
-        );
-        if (fallback.tokenCount > 0) {
-          res = fallback;
-        }
-      }
-      finalText = res.finalText;
-      tokenCount = res.tokenCount;
     }
+    const finalText = res.finalText;
+    const tokenCount = res.tokenCount;
 
     processedTexts[i] = finalText === rawText ? rawText : finalText;
     tokenCounts[i] = tokenCount > 65535 ? 65535 : tokenCount;
@@ -1848,12 +1834,15 @@ self.onmessage = async (event: MessageEvent) => {
           const rn = Number(r.row_number ?? 0);
           if (expectedRows > 0 && rn >= 1 && rn <= expectedRows) {
             const targetIdx = rn - 1;
-            if (cIdx >= 0) columns[cIdx][targetIdx] = r.comment ?? '';
-            if (pIdx >= 0) columns[pIdx][targetIdx] = r.preprocess ?? '';
-            if (sIdx >= 0) columns[sIdx][targetIdx] = r.sentiment ?? '';
-            if (aIdx >= 0) columns[aIdx][targetIdx] = r.aspect ?? '';
+            for (let c = 0; c < headers.length; c++) {
+              if (c === cIdx) columns[c][targetIdx] = r.comment ?? '';
+              else if (c === pIdx) columns[c][targetIdx] = r.preprocess ?? '';
+              else if (c === sIdx) columns[c][targetIdx] = r.sentiment ?? '';
+              else if (c === aIdx) columns[c][targetIdx] = r.aspect ?? '';
+              else if (columns[c][targetIdx] === undefined) columns[c][targetIdx] = '';
+            }
           } else {
-            const appendIdx = columns[0].length;
+            const appendIdx = columns[0]?.length ?? 0;
             for (let c = 0; c < headers.length; c++) {
               if (c === cIdx) columns[c][appendIdx] = r.comment ?? '';
               else if (c === pIdx) columns[c][appendIdx] = r.preprocess ?? '';
@@ -1895,34 +1884,39 @@ self.onmessage = async (event: MessageEvent) => {
         } = stream;
         state.supabaseStreamMeta = null;
 
-        // Compact undefined holes if fewer rows were received than preallocated
-        const actualLen = expectedRows > 0 ? Math.min(expectedRows, loadedCount) : columns[0].length;
-        if (expectedRows > 0 && loadedCount < expectedRows) {
+        // Compact undefined holes if fewer rows were received than preallocated,
+        // and guarantee identical column lengths with no undefined holes.
+        const maxColLen = columns.reduce((mx, col) => Math.max(mx, col.length), 0);
+        const refIdx = cIdx >= 0 ? cIdx : pIdx >= 0 ? pIdx : sIdx >= 0 ? sIdx : aIdx >= 0 ? aIdx : 0;
+        const refCol = columns[refIdx] ?? columns[0];
+        if (expectedRows > 0 && refCol && loadedCount < maxColLen) {
           const denseIdx: number[] = [];
-          const refCol = columns[cIdx >= 0 ? cIdx : 0];
-          for (let i = 0; i < refCol.length; i++) {
-            if (refCol[i] !== undefined) denseIdx.push(i);
+          for (let i = 0; i < maxColLen; i++) {
+            const hasAny =
+              refCol[i] !== undefined ||
+              columns.some((col) => col[i] !== undefined);
+            if (hasAny) denseIdx.push(i);
           }
-          if (denseIdx.length !== expectedRows) {
-            for (let c = 0; c < headers.length; c++) {
-              const compacted = new Array<string>(denseIdx.length);
-              for (let j = 0; j < denseIdx.length; j++) {
-                compacted[j] = columns[c][denseIdx[j]] ?? '';
-              }
-              columns[c] = compacted;
+          for (let c = 0; c < headers.length; c++) {
+            const compacted = new Array<string>(denseIdx.length);
+            for (let j = 0; j < denseIdx.length; j++) {
+              compacted[j] = columns[c][denseIdx[j]] ?? '';
             }
+            columns[c] = compacted;
           }
         } else {
-          // Ensure no undefined slots in preallocated columns
           for (let c = 0; c < headers.length; c++) {
             const col = columns[c];
-            for (let i = 0; i < col.length; i++) {
+            if (col.length < maxColLen) {
+              col.length = maxColLen;
+            }
+            for (let i = 0; i < maxColLen; i++) {
               if (col[i] === undefined) col[i] = '';
             }
           }
         }
 
-        const totalRows = columns[0]?.length ?? actualLen;
+        const totalRows = columns[0]?.length ?? loadedCount;
         const detectedMapping = autoDetectColumnMapping(headers);
         state.meta = {
           fileName,

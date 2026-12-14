@@ -568,14 +568,15 @@ export function fastPreprocessRow(
         .replace(RE_WS, ' ')
         .replace(RE_NON_ALNUM, ' ');
     }
-    if (config.removeNumbers) {
-      // Only run number regex if a digit is actually present
-      for (let i = 0; i < text.length; i++) {
-        const ch = text.charCodeAt(i);
-        if (ch >= 48 && ch <= 57) {
-          text = text.replace(RE_NUM, ' ');
-          break;
-        }
+  }
+
+  if (config.removeNumbers) {
+    // Only run number regex if a digit is actually present
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      if (ch >= 48 && ch <= 57) {
+        text = text.replace(RE_NUM, ' ');
+        break;
       }
     }
   }

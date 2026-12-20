@@ -269,16 +269,18 @@ export async function fetchAllSupabaseDatasets(): Promise<SupabaseDatasetItem[]>
   }
 
   const byNormalizedName = new Map<string, SupabaseDatasetItem>();
+  const seenIds = new Set<string>();
 
   if (Array.isArray(datasetsData)) {
     for (const row of datasetsData) {
       const fileName = String(row.file_name || '');
       const key = normalizeName(fileName);
-      if (!key || byNormalizedName.has(key)) continue;
       const id = String(row.id || '');
+      if (!key || !id || byNormalizedName.has(key) || seenIds.has(id)) continue;
       const fileRef = fileMap.get(id);
       const status = String(row.upload_status || 'completed');
       if (status === 'failed' && !fileRef?.path) continue;
+      seenIds.add(id);
       byNormalizedName.set(key, {
         id,
         legacyId: (row.legacy_absa_dataset_id as string | null) || id,
@@ -322,6 +324,8 @@ export async function fetchAllSupabaseDatasets(): Promise<SupabaseDatasetItem[]>
         }
         continue;
       }
+      if (!row.id || seenIds.has(row.id)) continue;
+      seenIds.add(row.id);
       byNormalizedName.set(key, {
         id: row.id,
         legacyId: row.id,
@@ -3000,45 +3004,6 @@ export async function deleteDatasetFromSupabase(params: {
     );
   }
 
-  // Priority 1: Coordinated Edge Function deletion (when explicitly enabled)
-  if (import.meta.env.VITE_USE_SUPABASE_EDGE_FUNCTIONS === 'true') {
-    try {
-      const { data: fnData, error: fnErr } = await client.functions.invoke('delete-dataset', {
-        body: {
-          datasetId: dataset.id,
-          confirmWithModels,
-        },
-      });
-      if (!fnErr && fnData && fnData.success) {
-        return {
-          deletedDatasetId: String(fnData.deleted_dataset_id || dataset.id),
-          fileName: String(fnData.file_name || dataset.fileName),
-          removedStorageCount: Number(fnData.removedStorageCount ?? 0),
-          deletedModelsCount: Number(fnData.deleted_models_count ?? 0),
-          deletedSessionsCount: Number(fnData.deleted_sessions_count ?? 0),
-          deletedConfigsCount: Number(fnData.deleted_configs_count ?? 0),
-          deletedCounts: fnData.deleted_counts ?? undefined,
-          verifiedClean: Boolean(fnData.verified_clean ?? true),
-        };
-      }
-      if (fnData && typeof fnData === 'object' && fnData.failedStage) {
-        const stage = fnData.failedStage as DatasetDeletionStageError['stage'];
-        if (stage === 'storage' || stage === 'verification') {
-          throw new DatasetDeletionStageError(
-            stage,
-            String(fnData.error || 'Gagal menghapus dataset di Edge Function.'),
-            Boolean(fnData.retryable ?? true)
-          );
-        }
-      }
-    } catch (err) {
-      if (err instanceof DatasetDeletionStageError) {
-        throw err;
-      }
-      // Edge Function may not be deployed yet -> continue with coordinated Storage-first + RPC/REST cascade cleanup
-    }
-  }
-
   // Stage 1: Inspect full FK chain & enforce confirmation if related models/sessions/configs exist
   let deps: DatasetDependencyInfo;
   let chain: Awaited<ReturnType<typeof resolveFullDatasetDeletionChain>>;
@@ -3267,24 +3232,6 @@ export async function deleteSavedModelFromSupabase(
     throw new Error('Konfigurasi Supabase belum tersedia.');
   }
   const client = supabase;
-
-  // Priority 1: Coordinated Edge Function deletion (when explicitly enabled)
-  if (import.meta.env.VITE_USE_SUPABASE_EDGE_FUNCTIONS === 'true') {
-    try {
-      const { data: fnData, error: fnErr } = await client.functions.invoke('delete-model', {
-        body: { modelId: summary.id },
-      });
-      if (!fnErr && fnData && fnData.success) {
-        return {
-          deletedModelId: String(fnData.deleted_model_id || summary.id),
-          modelName: String(fnData.model_name || summary.modelName),
-          removedStorageCount: Number(fnData.removedStorageCount ?? 0),
-        };
-      }
-    } catch {
-      // Edge Function may not be deployed yet -> continue with Storage-first + RPC/REST delete
-    }
-  }
 
   // Step 1: Collect physical artifact paths ONLY for this single model
   const artifactPaths = new Set<string>();

@@ -23,6 +23,10 @@ import {
   Zap,
   Gauge,
   Layers as LayersIcon,
+  Server,
+  RotateCcw,
+  Cpu,
+  Clock,
 } from 'lucide-react';
 import {
   BatchProgress,
@@ -30,6 +34,8 @@ import {
   LstmConfig,
   OptimizerName,
   TrainedModelArtifact,
+  TrainingBackendCapabilities,
+  TrainingJobSnapshot,
   TrainingSpeedPreset,
   TrainingStopReason,
 } from '../types/absa';
@@ -108,6 +114,12 @@ interface ModelingViewProps {
   onPredictSingleReview?: (reviewText: string, aspect: string) => Promise<LivePredictionResult>;
   onGoToDataset: () => void;
   onProceedToEvaluation: () => void;
+  backendCapabilities?: TrainingBackendCapabilities | null;
+  activeBackendJob?: TrainingJobSnapshot | null;
+  recentBackendJobs?: TrainingJobSnapshot[];
+  onResumeBackendJob?: (jobId: string) => void;
+  onReconnectBackendJob?: (job: TrainingJobSnapshot) => void;
+  onRefreshBackendJobs?: () => void;
 }
 
 type ChartThemeType = ReturnType<typeof getChartTheme>;
@@ -162,10 +174,10 @@ const PipelineStrip = React.memo<{
   <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-6 [contain:layout_style]">
     <div className="mb-4">
       <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-        Arsitektur Pemodelan ABSA-LSTM (TensorFlow.js)
+        Arsitektur Pemodelan ABSA-LSTM (Backend Server)
       </h2>
       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-        Alur tahapan arsitektur pemodelan Aspect-Based Sentiment Analysis (ABSA) menggunakan Long Short-Term Memory (LSTM) di browser.
+        Training berjalan di backend server dengan pembacaan Supabase keyset pagination, split 80/10/10 reproducible, checkpoint per epoch, dan dukungan opsional layanan Python TensorFlow/Keras.
       </p>
     </div>
 
@@ -216,10 +228,14 @@ const HyperparameterPanel = React.memo<{
       ? Math.min(validRowsCount, config.maxTrainSamples)
       : validRowsCount;
 
-  const estTestCount = Math.round(effectiveTotalRows * config.testSplit);
-  const estTrainPool = effectiveTotalRows - estTestCount;
-  const estValCount = Math.round(estTrainPool * config.validationSplit);
-  const estTrainCount = estTrainPool - estValCount;
+  const isFixed801010 = (config.splitMode ?? '80_10_10') === '80_10_10';
+  const estTestCount = isFixed801010
+    ? Math.max(1, Math.round(effectiveTotalRows * 0.1))
+    : Math.round(effectiveTotalRows * config.testSplit);
+  const estValCount = isFixed801010
+    ? Math.max(1, Math.round(effectiveTotalRows * 0.1))
+    : Math.round((effectiveTotalRows - estTestCount) * config.validationSplit);
+  const estTrainCount = Math.max(0, effectiveTotalRows - estValCount - estTestCount);
 
   const activePreset: TrainingSpeedPreset = config.speedPreset ?? 'faster';
   const activePresetLabel = getSpeedPresetLabel(activePreset);
@@ -709,28 +725,46 @@ const HyperparameterPanel = React.memo<{
             onChange={(e) => updateField('maxTrainSamples', Number(e.target.value))}
             className="w-full bg-slate-50 dark:bg-[#0B1120] border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
-            <option value={0}>
-              Seluruh Dataset Valid ({formatNumber(validRowsCount)} baris)
+            <option value={1000}>
+              1.000 baris {validRowsCount < 1000 ? `(akan memakai ${formatNumber(validRowsCount)} baris valid)` : '(Uji Cepat Pipeline)'}
             </option>
-            {validRowsCount > 500000 && (
-              <option value={500000}>Stratified Sample 500.000 baris</option>
-            )}
-            {validRowsCount > 300000 && (
-              <option value={300000}>Stratified Sample 300.000 baris</option>
-            )}
-            {validRowsCount > 200000 && (
-              <option value={200000}>Stratified Sample 200.000 baris</option>
-            )}
-            {validRowsCount > 100000 && (
-              <option value={100000}>Stratified Sample 100.000 baris</option>
-            )}
-            {validRowsCount > 50000 && (
-              <option value={50000}>Stratified Sample 50.000 baris (Super Cepat)</option>
-            )}
-            {validRowsCount > 20000 && (
-              <option value={20000}>Stratified Sample 20.000 baris (Uji Kilat)</option>
-            )}
+            <option value={5000}>
+              5.000 baris {validRowsCount < 5000 ? `(akan memakai ${formatNumber(validRowsCount)} baris valid)` : '(Eksplorasi Awal)'}
+            </option>
+            <option value={10000}>
+              10.000 baris {validRowsCount < 10000 ? `(akan memakai ${formatNumber(validRowsCount)} baris valid)` : '(Uji Menengah)'}
+            </option>
+            <option value={20000}>
+              20.000 baris {validRowsCount < 20000 ? `(akan memakai ${formatNumber(validRowsCount)} baris valid)` : '(Target Validasi Utama)'}
+            </option>
+            <option value={50000}>
+              50.000 baris {validRowsCount < 50000 ? `(akan memakai ${formatNumber(validRowsCount)} baris valid)` : '(Skala Besar)'}
+            </option>
+            <option value={100000}>
+              100.000 baris {validRowsCount < 100000 ? `(akan memakai ${formatNumber(validRowsCount)} baris valid)` : '(Skala Tinggi)'}
+            </option>
+            <option value={0}>
+              Seluruh data siap digunakan (Full Dataset · {formatNumber(validRowsCount)} baris)
+            </option>
           </select>
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span>Split tetap: <strong className="font-mono text-slate-700 dark:text-slate-300">80% Train / 10% Val / 10% Test</strong></span>
+            <label className="inline-flex items-center gap-1.5">
+              <span>Seed:</span>
+              <input
+                type="number"
+                min={1}
+                max={999999}
+                disabled={isTraining}
+                value={config.randomSeed ?? 42}
+                onChange={(e) => {
+                  const val = Math.max(1, Math.floor(Number(e.target.value) || 42));
+                  onUpdateConfig({ ...config, randomSeed: val });
+                }}
+                className="w-16 bg-white dark:bg-[#0B1120] border border-slate-300 dark:border-slate-700 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-900 dark:text-slate-100"
+              />
+            </label>
+          </div>
         </div>
 
         <div>
@@ -943,6 +977,8 @@ const LiveTrainingMonitor = React.memo<{
   elapsedMs: number;
   trainedArtifact: TrainedModelArtifact | null;
   supabaseSaveStatus?: SupabaseTrainingSaveStatus;
+  activeBackendJob?: TrainingJobSnapshot | null;
+  onResumeBackendJob?: (jobId: string) => void;
 }>(({
   isTraining,
   trainingPhase,
@@ -952,9 +988,13 @@ const LiveTrainingMonitor = React.memo<{
   elapsedMs,
   trainedArtifact,
   supabaseSaveStatus,
+  activeBackendJob,
+  onResumeBackendJob,
 }) => {
   let progressPct = 0;
-  if (isTraining) {
+  if (activeBackendJob && isTraining) {
+    progressPct = Math.min(99, Math.max(1, Math.round(activeBackendJob.progressPct)));
+  } else if (isTraining) {
     if (batchProgress && batchProgress.totalBatches > 0) {
       const completedEpochs = Math.max(0, batchProgress.epoch - 1);
       const frac = batchProgress.batch / batchProgress.totalBatches;
@@ -1076,6 +1116,74 @@ const LiveTrainingMonitor = React.memo<{
           </div>
         </div>
       </div>
+
+      {/* Backend Execution Details (ETA, Checkpoint, Server RAM, Resume) */}
+      {activeBackendJob && (
+        <div className="mt-4 pt-3.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-400 font-mono">
+            <span className="inline-flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              Job: {activeBackendJob.jobId.slice(0, 8)} · {activeBackendJob.backend}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" />
+              ETA: {isTraining && activeBackendJob.etaMs && activeBackendJob.etaMs > 0 ? formatDuration(activeBackendJob.etaMs) : '-'}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5" />
+              RAM Server: {activeBackendJob.memoryRssMb.toFixed(0)} MB (bebas {activeBackendJob.memoryFreeMb.toFixed(0)} MB)
+            </span>
+            <span>
+              Checkpoint: {activeBackendJob.lastCheckpointEpoch ? `Epoch ${activeBackendJob.lastCheckpointEpoch}` : 'Belum ada'}
+            </span>
+          </div>
+
+          {!isTraining && activeBackendJob.canResume && onResumeBackendJob && (
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60">
+              <span className="text-amber-800 dark:text-amber-300">
+                Checkpoint tersimpan di Epoch {activeBackendJob.lastCheckpointEpoch ?? 0}. Anda dapat melanjutkan training tanpa mengulang dari awal.
+              </span>
+              <button
+                type="button"
+                onClick={() => onResumeBackendJob(activeBackendJob.jobId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Lanjutkan Checkpoint</span>
+              </button>
+            </div>
+          )}
+
+          {activeBackendJob.splitSummary && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 font-mono text-[10px]">
+              <div className="p-2 rounded bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500">Total / Valid</div>
+                <div className="text-slate-900 dark:text-slate-100 font-semibold mt-0.5">
+                  {formatNumber(activeBackendJob.splitSummary.totalDatasetRows)} / {formatNumber(activeBackendJob.splitSummary.validRows)}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500">Cakupan Dipilih</div>
+                <div className="text-slate-900 dark:text-slate-100 font-semibold mt-0.5">
+                  {formatNumber(activeBackendJob.splitSummary.selectedRows)} baris
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500">Train / Val / Test</div>
+                <div className="text-slate-900 dark:text-slate-100 font-semibold mt-0.5">
+                  {formatNumber(activeBackendJob.splitSummary.trainSize)} / {formatNumber(activeBackendJob.splitSummary.valSize)} / {formatNumber(activeBackendJob.splitSummary.testSize)}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800">
+                <div className="text-slate-500">Dilewati (Skip)</div>
+                <div className="text-slate-900 dark:text-slate-100 font-semibold mt-0.5">
+                  {formatNumber(activeBackendJob.splitSummary.skipped.totalSkipped)} baris
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {supabaseSaveStatus && supabaseSaveStatus.state !== 'idle' && (
         <div
@@ -1352,6 +1460,12 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
   onPredictSingleReview,
   onGoToDataset,
   onProceedToEvaluation,
+  backendCapabilities = null,
+  activeBackendJob = null,
+  recentBackendJobs = [],
+  onResumeBackendJob,
+  onReconnectBackendJob,
+  onRefreshBackendJobs,
 }) => {
   const { isDark } = useTheme();
   const chart = useMemo(() => getChartTheme(isDark), [isDark]);
@@ -1431,6 +1545,33 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
     <div className="space-y-6">
       <PipelineStrip />
 
+      {/* Backend Capability Status Strip */}
+      {backendCapabilities && (
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+              <Server className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              Engine Training Aktif:
+            </span>
+            <span className="font-mono px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60">
+              {backendCapabilities.activeDefaultBackend === 'python_keras'
+                ? 'Python TensorFlow/Keras'
+                : 'Node Sparse ABSA-LSTM'}
+            </span>
+            {backendCapabilities.pythonServiceMessage && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {backendCapabilities.pythonServiceMessage}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+            <span>{backendCapabilities.cpuCount} CPU</span>
+            <span>RAM bebas {backendCapabilities.freeMemMb.toFixed(0)} / {backendCapabilities.totalMemMb.toFixed(0)} MB</span>
+            <span>Supabase: {backendCapabilities.supabaseConfigured ? backendCapabilities.supabaseKeyMode : 'off'}</span>
+          </div>
+        </section>
+      )}
+
       {/* Warning Banner: Missing / Deleted Source Dataset */}
       {modelWarningMessage && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -1505,6 +1646,8 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
               elapsedMs={elapsedMs}
               trainedArtifact={trainedArtifact}
               supabaseSaveStatus={supabaseSaveStatus}
+              activeBackendJob={activeBackendJob}
+              onResumeBackendJob={onResumeBackendJob}
             />
 
             <LiveTrainingCharts activeHistory={activeHistory} chart={chart} />
@@ -1649,6 +1792,91 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
       )}
 
       <TrainingRunsTable trainingRuns={trainingRuns} />
+
+      {/* Recent Backend Training Jobs (Reconnect / Resume after refresh) */}
+      {recentBackendJobs.length > 0 && (
+        <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style]">
+          <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Antrian & Riwayat Job Training Server
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Job tetap berjalan di server meskipun halaman di-refresh. Hubungkan kembali atau lanjutkan dari checkpoint kapan saja.
+              </p>
+            </div>
+            {onRefreshBackendJobs && (
+              <button
+                type="button"
+                onClick={onRefreshBackendJobs}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-700 dark:text-slate-200"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B1120]/70 font-medium text-slate-600 dark:text-slate-400">
+                  <th className="py-2.5 px-4">Job / Backend</th>
+                  <th className="py-2.5 px-4">Dataset</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4 text-right">Cakupan</th>
+                  <th className="py-2.5 px-4 text-right">Epoch</th>
+                  <th className="py-2.5 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                {recentBackendJobs.slice(0, 8).map((job) => (
+                  <tr key={job.jobId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="py-2.5 px-4 font-mono">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100">
+                        {job.jobId.slice(0, 8)}
+                      </div>
+                      <div className="text-[10px] text-slate-500">{job.backend}</div>
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <div className="font-medium text-slate-800 dark:text-slate-200 truncate max-w-[180px]">
+                        {job.datasetName}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500">v{job.datasetVersion} · seed {job.randomSeed}</div>
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[11px]">{job.status}</td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                      {job.sampleScope > 0 ? formatNumber(job.sampleScope) : 'Full'}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                      {job.currentEpoch}/{job.totalEpochs}
+                    </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-2">
+                      {job.canResume && onResumeBackendJob && job.status !== 'completed' && (
+                        <button
+                          type="button"
+                          onClick={() => onResumeBackendJob(job.jobId)}
+                          className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium"
+                        >
+                          Resume
+                        </button>
+                      )}
+                      {onReconnectBackendJob && (
+                        <button
+                          type="button"
+                          onClick={() => onReconnectBackendJob(job)}
+                          className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px]"
+                        >
+                          Pantau
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Saved Models & Training Sessions from Supabase (view + reload) */}
       <section className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl overflow-hidden [contain:layout_style]">

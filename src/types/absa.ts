@@ -125,7 +125,9 @@ export interface LstmConfig {
   restoreBestWeights: boolean;
   useClassWeights: boolean;
   aspectConditioning: 'dual_embedding' | 'prefix_token';
-  maxTrainSamples: number; // 0 = gunakan seluruh data latih, >0 = stratified sample agar cepat
+  maxTrainSamples: number; // 0 = gunakan seluruh data siap pakai (Full Dataset)
+  splitMode?: '80_10_10' | 'custom';
+  randomSeed?: number;
 }
 
 export interface EpochMetric {
@@ -286,3 +288,115 @@ export type NavSection =
   | 'aspect-analysis'
   | 'results'
   | 'simulation';
+
+export type TrainingJobStatus =
+  | 'queued'
+  | 'loading_data'
+  | 'preprocessing'
+  | 'training'
+  | 'evaluating'
+  | 'saving'
+  | 'completed'
+  | 'cancelled'
+  | 'failed';
+
+export type TrainingBackendKind = 'node_sparse_lstm' | 'python_keras';
+
+export interface SkippedRowsBreakdown {
+  emptyCommentOrText: number;
+  missingSentiment: number;
+  missingAspect: number;
+  emptyAfterPreprocessing: number;
+  duplicateRowNumber: number;
+  malformedOrFailed: number;
+  totalSkipped: number;
+}
+
+export interface TrainingSplitSummary {
+  totalDatasetRows: number;
+  validRows: number;
+  selectedRows: number;
+  loadedRows: number;
+  trainSize: number;
+  valSize: number;
+  testSize: number;
+  splitMode: '80_10_10' | 'custom';
+  randomSeed: number;
+  cacheHit: boolean;
+  dataSource: 'absa_dataset_rows' | 'storage_csv';
+  skipped: SkippedRowsBreakdown;
+  labelDistribution: Record<string, number>;
+  aspectDistribution: Record<string, number>;
+}
+
+export interface TrainingJobSnapshot {
+  jobId: string;
+  datasetId: string | null;
+  datasetVersion: number;
+  datasetName: string;
+  modelName: string | null;
+  backend: TrainingBackendKind;
+  status: TrainingJobStatus;
+  phaseMessage: string;
+  randomSeed: number;
+  sampleScope: number;
+  splitMode: '80_10_10' | 'custom';
+  config: LstmConfig;
+  preprocessingConfig: PreprocessingConfig;
+  splitSummary: TrainingSplitSummary | null;
+  progressPct: number;
+  batchesLoaded: number;
+  totalBatchesEstimate: number;
+  currentEpoch: number;
+  totalEpochs: number;
+  currentBatch: number;
+  totalBatches: number;
+  latestLoss: number | null;
+  latestAcc: number | null;
+  latestValLoss: number | null;
+  latestValAcc: number | null;
+  bestEpoch: number | null;
+  bestValMetric: number | null;
+  earlyStoppedEpoch: number | null;
+  stopReason: TrainingStopReason | null;
+  stopReasonMessage: string | null;
+  elapsedMs: number;
+  etaMs: number | null;
+  lastCheckpointEpoch: number | null;
+  lastCheckpointAt: string | null;
+  canResume: boolean;
+  history: EpochMetric[];
+  memoryRssMb: number;
+  memoryFreeMb: number;
+  savedModelId: string | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TrainingBackendCapabilities {
+  availableBackends: TrainingBackendKind[];
+  activeDefaultBackend: TrainingBackendKind;
+  pythonServiceConfigured: boolean;
+  pythonServiceHealthy: boolean;
+  pythonServiceMessage: string | null;
+  supabaseConfigured: boolean;
+  supabaseKeyMode: 'anon' | 'none';
+  cpuCount: number;
+  totalMemMb: number;
+  freeMemMb: number;
+  maxMemoryMb: number;
+  checkpointDirWritable: boolean;
+  nodeVersion: string;
+  maxSafeFullDatasetRows: number;
+}
+
+export interface CompletedTrainingResult {
+  jobId: string;
+  modelId: string | null;
+  artifact: TrainedModelArtifact;
+  splitSummary: TrainingSplitSummary;
+  hasWeights: boolean;
+}

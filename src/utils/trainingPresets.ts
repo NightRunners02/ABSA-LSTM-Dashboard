@@ -31,8 +31,10 @@ export const TRAINING_SPEED_PRESETS: Record<
       optimizer: 'adam',
       batchSize: validRowsCount > 40000 ? 512 : 256,
       epochs: 4,
-      testSplit: current?.testSplit ?? 0.2,
-      validationSplit: 0.15,
+      testSplit: 0.1,
+      validationSplit: 1 / 9,
+      splitMode: '80_10_10',
+      randomSeed: current?.randomSeed ?? 42,
       earlyStopping: true,
       earlyStoppingMonitor: 'val_loss',
       earlyStoppingPatience: 1,
@@ -40,7 +42,7 @@ export const TRAINING_SPEED_PRESETS: Record<
       restoreBestWeights: true,
       useClassWeights: current?.useClassWeights ?? true,
       aspectConditioning: current?.aspectConditioning ?? 'dual_embedding',
-      maxTrainSamples: validRowsCount > 60000 ? 50000 : 0,
+      maxTrainSamples: current?.maxTrainSamples ?? 0,
     }),
   },
   faster: {
@@ -48,7 +50,7 @@ export const TRAINING_SPEED_PRESETS: Record<
     label: 'Lebih Cepat',
     shortDesc: 'Keseimbangan kecepatan training dan akurasi model',
     detailDesc:
-      'Epoch moderat (8), batch 256, sequence 28, dimensi 32, dan Stop Val seimbang (patience 2, min delta 0.001).',
+      'Epoch moderat (8), batch 256, sequence 28, dimensi 32, split 80/10/10 reproducible, dan Stop Val seimbang.',
     badgeText: 'Direkomendasikan',
     buildConfig: (validRowsCount, current) => ({
       speedPreset: 'faster',
@@ -61,8 +63,10 @@ export const TRAINING_SPEED_PRESETS: Record<
       optimizer: 'adam',
       batchSize: validRowsCount > 50000 ? 256 : 128,
       epochs: 8,
-      testSplit: current?.testSplit ?? 0.2,
-      validationSplit: 0.15,
+      testSplit: 0.1,
+      validationSplit: 1 / 9,
+      splitMode: '80_10_10',
+      randomSeed: current?.randomSeed ?? 42,
       earlyStopping: true,
       earlyStoppingMonitor: 'val_loss',
       earlyStoppingPatience: 2,
@@ -70,15 +74,15 @@ export const TRAINING_SPEED_PRESETS: Record<
       restoreBestWeights: true,
       useClassWeights: current?.useClassWeights ?? true,
       aspectConditioning: current?.aspectConditioning ?? 'dual_embedding',
-      maxTrainSamples: 0,
+      maxTrainSamples: current?.maxTrainSamples ?? 0,
     }),
   },
   standard: {
     id: 'standard',
     label: 'Standard',
-    shortDesc: 'Kualitas riset penuh pada seluruh data valid',
+    shortDesc: 'Kualitas riset penuh pada cakupan data terpilih',
     detailDesc:
-      'Epoch penuh (15), batch 128, sequence 45, dimensi 64, learning rate 0.001, dan Stop Val longgar (patience 4).',
+      'Epoch penuh (15), batch 128, sequence 45, dimensi 64, learning rate 0.001, split 80/10/10, dan Stop Val patience 4.',
     badgeText: 'Kualitas Penuh',
     buildConfig: (_validRowsCount, current) => ({
       speedPreset: 'standard',
@@ -91,8 +95,10 @@ export const TRAINING_SPEED_PRESETS: Record<
       optimizer: 'adam',
       batchSize: 128,
       epochs: 15,
-      testSplit: current?.testSplit ?? 0.2,
-      validationSplit: 0.15,
+      testSplit: 0.1,
+      validationSplit: 1 / 9,
+      splitMode: '80_10_10',
+      randomSeed: current?.randomSeed ?? 42,
       earlyStopping: true,
       earlyStoppingMonitor: 'val_loss',
       earlyStoppingPatience: 4,
@@ -100,7 +106,7 @@ export const TRAINING_SPEED_PRESETS: Record<
       restoreBestWeights: true,
       useClassWeights: current?.useClassWeights ?? true,
       aspectConditioning: current?.aspectConditioning ?? 'dual_embedding',
-      maxTrainSamples: 0,
+      maxTrainSamples: current?.maxTrainSamples ?? 0,
     }),
   },
 };
@@ -266,10 +272,10 @@ export const HYPERPARAMETER_TOOLTIPS: Record<string, HyperparameterTooltipSpec> 
   maxTrainSamples: {
     title: 'Cakupan Data Pelatihan',
     description:
-      'Memilih seluruh dataset valid atau sampel berstrata (Stratified Sample) yang menjaga proporsi aspek & sentimen.',
+      'Memilih jumlah baris valid yang digunakan dengan stratified sampling berproporsi seimbang atau seluruh dataset siap pakai (Full Dataset).',
     impact:
-      'Sampel 50rb mempercepat eksperimen secara drastis; seluruh dataset memaksimalkan cakupan kosakata 194rb+ ulasan.',
-    recommendation: '50.000 untuk uji cepat, Seluruh Dataset untuk model final.',
+      'Training dijalankan di backend server via keyset pagination Supabase agar tab browser tidak membeku atau crash pada 20.000–194.935 baris.',
+    recommendation: '1.000–20.000 untuk eksperimen cepat, Seluruh Data Siap Pakai untuk model final.',
   },
   aspectConditioning: {
     title: 'Mekanisme Pengkondisian Aspek',

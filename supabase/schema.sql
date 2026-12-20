@@ -1953,3 +1953,126 @@ BEGIN
     END LOOP;
   END IF;
 END $$;
+
+-- ============================================================================
+-- BAGIAN I: BACKEND TRAINING JOBS & CHECKPOINT PERSISTENCE (IDEMPOTENT)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.training_jobs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  dataset_id uuid,
+  dataset_version integer NOT NULL DEFAULT 1,
+  dataset_name text NOT NULL DEFAULT '',
+  model_name text,
+  backend text NOT NULL DEFAULT 'node_sparse_lstm',
+  status text NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued', 'loading_data', 'preprocessing', 'training', 'evaluating', 'saving', 'completed', 'cancelled', 'failed')),
+  phase_message text NOT NULL DEFAULT 'Menunggu antrian training...',
+  job_signature text NOT NULL DEFAULT '',
+  random_seed integer NOT NULL DEFAULT 42,
+  sample_scope integer NOT NULL DEFAULT 0,
+  split_mode text NOT NULL DEFAULT '80_10_10',
+  config jsonb NOT NULL DEFAULT '{}'::jsonb,
+  preprocessing_config jsonb NOT NULL DEFAULT '{}'::jsonb,
+  total_dataset_rows integer NOT NULL DEFAULT 0,
+  valid_rows integer NOT NULL DEFAULT 0,
+  selected_rows integer NOT NULL DEFAULT 0,
+  loaded_rows integer NOT NULL DEFAULT 0,
+  train_size integer NOT NULL DEFAULT 0,
+  val_size integer NOT NULL DEFAULT 0,
+  test_size integer NOT NULL DEFAULT 0,
+  skipped_breakdown jsonb NOT NULL DEFAULT '{}'::jsonb,
+  progress_pct double precision NOT NULL DEFAULT 0,
+  batches_loaded integer NOT NULL DEFAULT 0,
+  total_batches_estimate integer NOT NULL DEFAULT 0,
+  current_epoch integer NOT NULL DEFAULT 0,
+  total_epochs integer NOT NULL DEFAULT 0,
+  current_batch integer NOT NULL DEFAULT 0,
+  total_batches integer NOT NULL DEFAULT 0,
+  latest_loss double precision,
+  latest_acc double precision,
+  latest_val_loss double precision,
+  latest_val_acc double precision,
+  best_epoch integer,
+  best_val_metric double precision,
+  early_stopped_epoch integer,
+  stop_reason text,
+  stop_reason_message text,
+  elapsed_ms double precision NOT NULL DEFAULT 0,
+  eta_ms double precision,
+  last_checkpoint_epoch integer,
+  last_checkpoint_at timestamptz,
+  checkpoint_path text,
+  can_resume boolean NOT NULL DEFAULT false,
+  history jsonb NOT NULL DEFAULT '[]'::jsonb,
+  memory_rss_mb double precision,
+  memory_free_mb double precision,
+  saved_model_id uuid,
+  error_message text,
+  started_at timestamptz,
+  completed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_training_jobs_status_updated
+  ON public.training_jobs (status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_training_jobs_dataset_ver_status
+  ON public.training_jobs (dataset_id, dataset_version, status);
+CREATE INDEX IF NOT EXISTS idx_training_jobs_signature_status
+  ON public.training_jobs (job_signature, status);
+CREATE INDEX IF NOT EXISTS idx_training_jobs_created_at
+  ON public.training_jobs (created_at DESC);
+
+ALTER TABLE public.training_jobs ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'training_jobs' AND policyname = 'training_jobs_select_policy'
+  ) THEN
+    CREATE POLICY training_jobs_select_policy
+      ON public.training_jobs FOR SELECT TO anon, authenticated USING (true);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'training_jobs' AND policyname = 'training_jobs_insert_policy'
+  ) THEN
+    CREATE POLICY training_jobs_insert_policy
+      ON public.training_jobs FOR INSERT TO anon, authenticated WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'training_jobs' AND policyname = 'training_jobs_update_policy'
+  ) THEN
+    CREATE POLICY training_jobs_update_policy
+      ON public.training_jobs FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'training_jobs' AND policyname = 'training_jobs_delete_policy'
+  ) THEN
+    CREATE POLICY training_jobs_delete_policy
+      ON public.training_jobs FOR DELETE TO anon, authenticated USING (true);
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.set_training_jobs_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_training_jobs_updated_at ON public.training_jobs;
+CREATE TRIGGER trg_training_jobs_updated_at
+  BEFORE UPDATE ON public.training_jobs
+  FOR EACH ROW
+  EXECUTE FUNCTION public.set_training_jobs_updated_at();
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.training_jobs TO anon, authenticated;
+

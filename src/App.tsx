@@ -37,12 +37,25 @@ import {
   ReviewRecord,
   SerializedTfModel,
   TrainedModelArtifact,
+  TrainingBackendCapabilities,
+  TrainingJobSnapshot,
 } from './types/absa';
 import { dataWorkerClient } from './utils/workerClient';
 import { trainWorkerClient } from './utils/trainWorkerClient';
 import { deserializeTfModel, predictSingleReview } from './utils/absaModel';
 import { formatBytes, formatNumber, formatPercent } from './utils/formatters';
 import { buildPresetLstmConfig } from './utils/trainingPresets';
+import {
+  cancelBackendTrainingJob,
+  fetchBackendTrainingResult,
+  fetchTrainingCapabilities,
+  getBackendTrainingJob,
+  listBackendTrainingJobs,
+  predictWithBackendJob,
+  resumeBackendTrainingJob,
+  startBackendTrainingJob,
+  TrainingApiError,
+} from './utils/trainingApi';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { isSupabaseConfigured } from './utils/supabaseClient';
@@ -227,6 +240,12 @@ interface MainViewportProps {
   goToPreprocessing: () => void;
   goToModeling: () => void;
   goToEvaluation: () => void;
+  backendCapabilities: TrainingBackendCapabilities | null;
+  activeBackendJob: TrainingJobSnapshot | null;
+  recentBackendJobs: TrainingJobSnapshot[];
+  onResumeBackendJob: (jobId: string) => void;
+  onReconnectBackendJob: (job: TrainingJobSnapshot) => void;
+  onRefreshBackendJobs: () => void;
 }
 
 const MainViewport: React.FC<MainViewportProps> = React.memo(({
@@ -294,6 +313,12 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
   goToPreprocessing,
   goToModeling,
   goToEvaluation,
+  backendCapabilities,
+  activeBackendJob,
+  recentBackendJobs,
+  onResumeBackendJob,
+  onReconnectBackendJob,
+  onRefreshBackendJobs,
 }) => {
   const totalRowsCount = datasetReport?.totalRows ?? 0;
   const uniqueSentiments = datasetReport?.uniqueSentiments ?? EMPTY_STRINGS;
@@ -431,6 +456,12 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
               onPredictSingleReview={onPredictSingleReview}
               onGoToDataset={goToDataset}
               onProceedToEvaluation={goToEvaluation}
+              backendCapabilities={backendCapabilities}
+              activeBackendJob={activeBackendJob}
+              recentBackendJobs={recentBackendJobs}
+              onResumeBackendJob={onResumeBackendJob}
+              onReconnectBackendJob={onReconnectBackendJob}
+              onRefreshBackendJobs={onRefreshBackendJobs}
             />
           )}
 
@@ -522,6 +553,12 @@ export default function App() {
   const [trainedArtifact, setTrainedArtifact] = useState<TrainedModelArtifact | null>(null);
   const [trainingRuns, setTrainingRuns] = useState<TrainedModelArtifact[]>([]);
   const [hasLiveTfModel, setHasLiveTfModel] = useState(false);
+  const [backendCapabilities, setBackendCapabilities] = useState<TrainingBackendCapabilities | null>(null);
+  const [activeBackendJob, setActiveBackendJob] = useState<TrainingJobSnapshot | null>(null);
+  const [recentBackendJobs, setRecentBackendJobs] = useState<TrainingJobSnapshot[]>([]);
+  const activeJobPollRef = useRef<number | null>(null);
+  const activeBackendJobIdRef = useRef<string | null>(null);
+  const completedJobIdsRef = useRef<Set<string>>(new Set());
 
   const [supabaseSync, setSupabaseSync] = useState<SupabaseSyncStatus>({
     state: 'idle',
@@ -1272,15 +1309,230 @@ export default function App() {
     }
   }, [clearTrainingAndModelCache, datasetReport]);
 
+  const stopPollingBackendJob = useCallback(() => {
+    if (activeJobPollRef.current !== null) {
+      window.clearInterval(activeJobPollRef.current);
+      activeJobPollRef.current = null;
+    }
+  }, []);
+
+  const refreshBackendJobs = useCallback(async () => {
+    try {
+      const jobs = await listBackendTrainingJobs(15);
+      setRecentBackendJobs(jobs);
+      return jobs;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const isJobActiveStatus = (status: TrainingJobSnapshot['status']) =>
+    status === 'queued' ||
+    status === 'loading_data' ||
+    status === 'preprocessing' ||
+    status === 'training' ||
+    status === 'evaluating' ||
+    status === 'saving';
+
+  const applyBackendSnapshotToUi = useCallback((job: TrainingJobSnapshot) => {
+    setActiveBackendJob(job);
+    activeBackendJobIdRef.current = job.jobId;
+    setTrainingPhase(job.phaseMessage || 'Memproses di server...');
+    setElapsedMs(job.elapsedMs || 0);
+    setLiveHistory(job.history || []);
+    if (job.status === 'training' && job.totalBatches > 0) {
+      setBatchProgress({
+        epoch: job.currentEpoch || 1,
+        totalEpochs: job.totalEpochs || 1,
+        batch: job.currentBatch || 0,
+        totalBatches: job.totalBatches,
+        loss: job.latestLoss ?? 0,
+        acc: job.latestAcc ?? 0,
+      });
+    } else {
+      setBatchProgress(null);
+    }
+  }, []);
+
+  const pollBackendJob = useCallback(
+    (jobId: string) => {
+      stopPollingBackendJob();
+      setIsTraining(true);
+      setTrainError(null);
+      activeBackendJobIdRef.current = jobId;
+
+      const tick = async () => {
+        try {
+          const snap = await getBackendTrainingJob(jobId);
+          applyBackendSnapshotToUi(snap);
+
+          if (!isJobActiveStatus(snap.status)) {
+            stopPollingBackendJob();
+            setIsTraining(false);
+            setBatchProgress(null);
+            await refreshBackendJobs();
+
+            if (snap.status === 'completed' && !completedJobIdsRef.current.has(jobId)) {
+              completedJobIdsRef.current.add(jobId);
+              try {
+                const res = await fetchBackendTrainingResult(jobId);
+                setTrainedArtifact(res.artifact);
+                setTrainingRuns((prev) => [res.artifact, ...prev.filter((r) => r.trainedAt !== res.artifact.trainedAt)]);
+                setHasLiveTfModel(res.hasWeights);
+                if (res.modelId) {
+                  setActiveLoadedModelId(res.modelId);
+                  setSupabaseSaveStatus({
+                    state: 'saved',
+                    runId: res.modelId,
+                    message: `Model "${res.artifact.modelName || 'ABSA-LSTM'}" selesai dilatih di server & tersimpan di Supabase.`,
+                  });
+                  refreshSupabaseCatalog().catch(() => {});
+                } else {
+                  setSupabaseSaveStatus({
+                    state: snap.errorMessage ? 'error' : 'idle',
+                    runId: null,
+                    message: snap.errorMessage || '',
+                  });
+                }
+              } catch (fetchErr) {
+                setTrainError(
+                  fetchErr instanceof Error
+                    ? `Training selesai, gagal memuat hasil: ${fetchErr.message}`
+                    : 'Training selesai, gagal memuat hasil dari server.'
+                );
+              }
+            } else if (snap.status === 'failed') {
+              setTrainError(snap.errorMessage || 'Pelatihan di server gagal.');
+            }
+          }
+        } catch (err) {
+          // Keep polling on transient network blip
+          if (err instanceof TrainingApiError && err.status === 404) {
+            stopPollingBackendJob();
+            setIsTraining(false);
+          }
+        }
+      };
+
+      void tick();
+      activeJobPollRef.current = window.setInterval(() => {
+        void tick();
+      }, 1000);
+    },
+    [applyBackendSnapshotToUi, refreshBackendJobs, refreshSupabaseCatalog, stopPollingBackendJob]
+  );
+
+  // Load backend capabilities & auto-reconnect to any active job on mount/refresh
+  useEffect(() => {
+    let mounted = true;
+    fetchTrainingCapabilities()
+      .then((caps) => {
+        if (mounted) setBackendCapabilities(caps);
+      })
+      .catch(() => {
+        // Backend training API optional if running static preview
+      });
+
+    listBackendTrainingJobs(15)
+      .then((jobs) => {
+        if (!mounted) return;
+        setRecentBackendJobs(jobs);
+        const running = jobs.find((j) => isJobActiveStatus(j.status));
+        if (running) {
+          applyBackendSnapshotToUi(running);
+          pollBackendJob(running.jobId);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      mounted = false;
+      stopPollingBackendJob();
+    };
+  }, [applyBackendSnapshotToUi, pollBackendJob, stopPollingBackendJob]);
+
+  const handleResumeBackendJob = useCallback(
+    async (jobId: string) => {
+      setTrainError(null);
+      try {
+        const snap = await resumeBackendTrainingJob(jobId);
+        applyBackendSnapshotToUi(snap);
+        pollBackendJob(snap.jobId);
+      } catch (err) {
+        setTrainError(
+          err instanceof Error ? err.message : 'Gagal melanjutkan job dari checkpoint.'
+        );
+      }
+    },
+    [applyBackendSnapshotToUi, pollBackendJob]
+  );
+
+  const handleReconnectBackendJob = useCallback(
+    async (job: TrainingJobSnapshot) => {
+      applyBackendSnapshotToUi(job);
+      if (isJobActiveStatus(job.status)) {
+        pollBackendJob(job.jobId);
+      } else if (job.status === 'completed') {
+        try {
+          const res = await fetchBackendTrainingResult(job.jobId);
+          setTrainedArtifact(res.artifact);
+          setHasLiveTfModel(res.hasWeights);
+          if (res.modelId) setActiveLoadedModelId(res.modelId);
+        } catch (err) {
+          setTrainError(
+            err instanceof Error ? err.message : 'Hasil job sudah tidak tersedia di server.'
+          );
+        }
+      }
+    },
+    [applyBackendSnapshotToUi, pollBackendJob]
+  );
+
   const handleStartTraining = useCallback(async () => {
-    setIsTraining(true);
     setTrainError(null);
     setLiveHistory([]);
     setBatchProgress(null);
     setElapsedMs(0);
 
+    // Primary path: Offload ALL training to Backend Server when active dataset is stored in Supabase
+    if (activeSupabaseDataset?.id && backendCapabilities) {
+      setIsTraining(true);
+      setTrainingPhase('Mengirim konfigurasi training ke backend server...');
+      try {
+        const datasetName =
+          datasetReport?.fileName ?? activeSupabaseDataset.fileName ?? 'DF_PeduliLindungi_ABSA.csv';
+        const snap = await startBackendTrainingJob({
+          datasetId: activeSupabaseDataset.id,
+          datasetVersion: activeSupabaseDataset.currentVersion ?? 1,
+          datasetName,
+          sampleScope: Math.max(0, Math.floor(lstmConfig.maxTrainSamples || 0)),
+          randomSeed: lstmConfig.randomSeed ?? 42,
+          config: lstmConfig,
+          preprocessingConfig,
+          preferredBackend: 'auto',
+        });
+        applyBackendSnapshotToUi(snap);
+        pollBackendJob(snap.jobId);
+        return;
+      } catch (err) {
+        if (err instanceof TrainingApiError && err.status === 409 && err.existingJobId) {
+          // Duplicate active job — seamlessly attach to existing running job
+          if (err.existingJob) applyBackendSnapshotToUi(err.existingJob);
+          pollBackendJob(err.existingJobId);
+          return;
+        }
+        setIsTraining(false);
+        setTrainError(
+          err instanceof Error ? err.message : 'Gagal memulai job training di server.'
+        );
+        return;
+      }
+    }
+
+    // Secondary fallback for local-only unsaved CSV files (never recommended for >20k rows)
+    setIsTraining(true);
     try {
-      setTrainingPhase('Menyiapkan split & mengonversi sequence di Web Worker...');
+      setTrainingPhase('Menyiapkan split & mengonversi sequence di Web Worker (dataset lokal)...');
       const prepared = await dataWorkerClient.prepareTrainingData({
         maxWords: lstmConfig.maxWords,
         maxSeqLen: lstmConfig.maxSeqLen,
@@ -1314,7 +1566,6 @@ export default function App() {
       setTrainingPhase('Menyimpan indeks hasil klasifikasi ke Web Worker...');
       await dataWorkerClient.setPredictionArrays({ predLabelIds, predConfidences });
 
-      // Load live TF.js model instance in main thread for immediate inference/testing
       if (liveTfModelRef.current) {
         try {
           liveTfModelRef.current.dispose();
@@ -1339,7 +1590,6 @@ export default function App() {
       setTrainingRuns((prev) => [enrichedArtifact, ...prev]);
       setActiveLoadedModelId(null);
 
-      // Persist session & results to Supabase automatically with unique timestamped name
       if (isSupabaseConfigured) {
         const autoName = `ABSA_${datasetName.replace(/\.csv$/i, '')}_${new Date()
           .toISOString()
@@ -1366,7 +1616,10 @@ export default function App() {
               runId: modelId,
               message: `Model "${autoName}" & hasil evaluasi tersimpan di Supabase.`,
             });
-            setSavedSupabaseModels((prev) => [summary, ...prev]);
+            setSavedSupabaseModels((prev) => [
+              summary,
+              ...prev.filter((m) => m.id !== summary.id),
+            ]);
           })
           .catch((saveErr) => {
             setSupabaseSaveStatus({
@@ -1388,15 +1641,23 @@ export default function App() {
       setBatchProgress(null);
     }
   }, [
+    activeSupabaseDataset,
+    backendCapabilities,
     lstmConfig,
     preprocessingConfig,
     datasetReport?.fileName,
     uploadedFile?.name,
-    activeSupabaseDataset?.id,
-    activeSupabaseDataset?.currentVersion,
+    applyBackendSnapshotToUi,
+    pollBackendJob,
   ]);
 
   const handleStopTraining = useCallback(() => {
+    if (activeBackendJobIdRef.current) {
+      const jobId = activeBackendJobIdRef.current;
+      setTrainingPhase('Mengirim permintaan penghentian ke backend server...');
+      cancelBackendTrainingJob(jobId).catch(() => {});
+      return;
+    }
     trainWorkerClient.cancelTraining();
     setTrainingPhase('Menghentikan training setelah batch saat ini selesai...');
   }, []);
@@ -1888,15 +2149,22 @@ export default function App() {
 
   const handlePredictSingleReview = useCallback(
     async (reviewText: string, aspect: string) => {
-      if (!liveTfModelRef.current || !trainedArtifact) {
-        throw new Error('Bobot model TF.js aktif belum tersedia untuk prediksi.');
+      if (liveTfModelRef.current && trainedArtifact) {
+        return predictSingleReview({
+          model: liveTfModelRef.current,
+          artifact: trainedArtifact,
+          reviewText,
+          aspect,
+        });
       }
-      return predictSingleReview({
-        model: liveTfModelRef.current,
-        artifact: trainedArtifact,
-        reviewText,
-        aspect,
-      });
+      if (activeBackendJobIdRef.current) {
+        return predictWithBackendJob({
+          jobId: activeBackendJobIdRef.current,
+          reviewText,
+          aspect,
+        });
+      }
+      throw new Error('Bobot model aktif belum tersedia untuk prediksi.');
     },
     [trainedArtifact]
   );
@@ -2392,6 +2660,14 @@ export default function App() {
           goToPreprocessing={goToPreprocessing}
           goToModeling={goToModeling}
           goToEvaluation={goToEvaluation}
+          backendCapabilities={backendCapabilities}
+          activeBackendJob={activeBackendJob}
+          recentBackendJobs={recentBackendJobs}
+          onResumeBackendJob={handleResumeBackendJob}
+          onReconnectBackendJob={handleReconnectBackendJob}
+          onRefreshBackendJobs={() => {
+            refreshBackendJobs().catch(() => {});
+          }}
         />
       </div>
 

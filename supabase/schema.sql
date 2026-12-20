@@ -1225,6 +1225,7 @@ DECLARE
   v_configs_total integer := 0;
   v_files jsonb := '[]'::jsonb;
   v_model_files jsonb := '[]'::jsonb;
+  v_del_predictions bigint := 0;
   v_del_metrics integer := 0;
   v_del_models integer := 0;
   v_del_sessions integer := 0;
@@ -1310,15 +1311,29 @@ BEGIN
 
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
     'bucket', 'absa-models',
-    'path', tm.model_weights_storage_path
+    'path', p.path
   )), '[]'::jsonb)
   INTO v_model_files
-  FROM public.trained_models tm
-  WHERE (tm.dataset_id = ANY(v_dataset_ids) OR (v_model_ids IS NOT NULL AND tm.id = ANY(v_model_ids)))
-    AND tm.model_weights_storage_path IS NOT NULL
-    AND tm.model_weights_storage_path <> '';
+  FROM (
+    SELECT tm.model_weights_storage_path AS path
+    FROM public.trained_models tm
+    WHERE (tm.dataset_id = ANY(v_dataset_ids) OR (v_model_ids IS NOT NULL AND tm.id = ANY(v_model_ids)))
+      AND tm.model_weights_storage_path IS NOT NULL
+      AND tm.model_weights_storage_path <> ''
+    UNION
+    SELECT tm.predictions_storage_path AS path
+    FROM public.trained_models tm
+    WHERE (tm.dataset_id = ANY(v_dataset_ids) OR (v_model_ids IS NOT NULL AND tm.id = ANY(v_model_ids)))
+      AND tm.predictions_storage_path IS NOT NULL
+      AND tm.predictions_storage_path <> ''
+  ) p;
 
-  -- Penghapusan berantai terurut (anak -> induk) untuk seluruh 10 tabel dalam 1 transaksi atomik
+  -- Penghapusan berantai terurut (anak -> induk) untuk seluruh 11 tabel dalam 1 transaksi atomik
+  DELETE FROM public.model_predictions
+  WHERE dataset_id = ANY(v_dataset_ids)
+     OR (v_model_ids IS NOT NULL AND model_id = ANY(v_model_ids));
+  GET DIAGNOSTICS v_del_predictions = ROW_COUNT;
+
   DELETE FROM public.model_metrics
   WHERE dataset_id = ANY(v_dataset_ids)
      OR (v_model_ids IS NOT NULL AND model_id = ANY(v_model_ids))
@@ -1378,6 +1393,7 @@ BEGIN
     'deleted_sessions_count', GREATEST(v_sessions_total, v_del_sessions),
     'deleted_configs_count', GREATEST(v_configs_total, v_del_configs),
     'deleted_counts', jsonb_build_object(
+      'model_predictions', v_del_predictions,
       'model_metrics', v_del_metrics,
       'trained_models', v_del_models,
       'training_sessions', v_del_sessions,
@@ -1407,7 +1423,7 @@ BEGIN
 END;
 $$;
 
--- RPC 2c: Verifikasi pasca-penghapusan bahwa tidak ada record yatim tersisa pada 10 tabel
+-- RPC 2c: Verifikasi pasca-penghapusan bahwa tidak ada record yatim tersisa pada 11 tabel
 CREATE OR REPLACE FUNCTION public.verify_dataset_completely_deleted(p_dataset_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1427,6 +1443,7 @@ BEGIN
     'training_sessions', (SELECT COUNT(*) FROM public.training_sessions WHERE dataset_id = p_dataset_id),
     'trained_models', (SELECT COUNT(*) FROM public.trained_models WHERE dataset_id = p_dataset_id),
     'model_metrics', (SELECT COUNT(*) FROM public.model_metrics WHERE dataset_id = p_dataset_id),
+    'model_predictions', (SELECT COUNT(*) FROM public.model_predictions WHERE dataset_id = p_dataset_id),
     'absa_training_runs', (SELECT COUNT(*) FROM public.absa_training_runs WHERE dataset_id = p_dataset_id)
   ) INTO v_counts;
 
@@ -1440,6 +1457,7 @@ BEGIN
     (v_counts->>'training_sessions')::bigint +
     (v_counts->>'trained_models')::bigint +
     (v_counts->>'model_metrics')::bigint +
+    (v_counts->>'model_predictions')::bigint +
     (v_counts->>'absa_training_runs')::bigint
   INTO v_remaining;
 
@@ -1470,6 +1488,8 @@ BEGIN
     tm.dataset_name,
     tm.model_name,
     tm.model_weights_storage_path,
+    tm.predictions_storage_path,
+    tm.predictions_count,
     ts.configuration_id
   INTO v_model
   FROM public.trained_models tm
@@ -1479,9 +1499,15 @@ BEGIN
 
   IF FOUND THEN
     IF v_model.model_weights_storage_path IS NOT NULL AND v_model.model_weights_storage_path <> '' THEN
-      v_model_files := jsonb_build_array(jsonb_build_object(
+      v_model_files := v_model_files || jsonb_build_array(jsonb_build_object(
         'bucket', 'absa-models',
         'path', v_model.model_weights_storage_path
+      ));
+    END IF;
+    IF v_model.predictions_storage_path IS NOT NULL AND v_model.predictions_storage_path <> '' THEN
+      v_model_files := v_model_files || jsonb_build_array(jsonb_build_object(
+        'bucket', 'absa-models',
+        'path', v_model.predictions_storage_path
       ));
     END IF;
 
@@ -1493,6 +1519,8 @@ BEGIN
       'dataset_id', v_model.dataset_id,
       'dataset_name', v_model.dataset_name,
       'model_name', v_model.model_name,
+      'predictions_count', COALESCE(v_model.predictions_count, 0),
+      'predictions_storage_path', v_model.predictions_storage_path,
       'model_storage_files', v_model_files
     );
   END IF;
@@ -1552,6 +1580,7 @@ BEGIN
     v_config_id := v_model.configuration_id;
     v_model_name := v_model.model_name;
 
+    DELETE FROM public.model_predictions WHERE model_id = p_model_id;
     DELETE FROM public.model_metrics WHERE model_id = p_model_id;
     DELETE FROM public.trained_models WHERE id = p_model_id;
 
@@ -2075,4 +2104,203 @@ CREATE TRIGGER trg_training_jobs_updated_at
   EXECUTE FUNCTION public.set_training_jobs_updated_at();
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.training_jobs TO anon, authenticated;
+
+-- ============================================================================
+-- BAGIAN J: TABEL model_predictions (SELURUH HASIL KLASIFIKASI DATA UJI)
+-- ============================================================================
+-- Menyimpan SELURUH baris hasil klasifikasi data uji per model (mis. 2.002 baris
+-- penuh, tanpa batas 10/200/1.000 baris) agar dapat dibaca ulang via keyset
+-- pagination saat memuat Model & Riwayat Training Tersimpan (Supabase).
+
+ALTER TABLE public.trained_models
+  ADD COLUMN IF NOT EXISTS predictions_storage_path text;
+
+ALTER TABLE public.trained_models
+  ADD COLUMN IF NOT EXISTS predictions_count integer NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS public.model_predictions (
+  id bigserial PRIMARY KEY,
+  model_id uuid NOT NULL REFERENCES public.trained_models(id) ON DELETE CASCADE,
+  dataset_id uuid REFERENCES public.datasets(id) ON DELETE CASCADE,
+  test_index integer NOT NULL,
+  row_number integer NOT NULL DEFAULT 1,
+  review text NOT NULL DEFAULT '',
+  processed_text text NOT NULL DEFAULT '',
+  aspect text NOT NULL DEFAULT '',
+  actual_sentiment text NOT NULL DEFAULT '',
+  predicted_sentiment text NOT NULL DEFAULT '',
+  confidence double precision NOT NULL DEFAULT 0,
+  is_correct boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_model_predictions_model_test_idx UNIQUE (model_id, test_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_predictions_model_id_keyset
+  ON public.model_predictions (model_id, id);
+
+CREATE INDEX IF NOT EXISTS idx_model_predictions_model_test_index
+  ON public.model_predictions (model_id, test_index);
+
+CREATE INDEX IF NOT EXISTS idx_model_predictions_model_is_correct
+  ON public.model_predictions (model_id, is_correct);
+
+CREATE INDEX IF NOT EXISTS idx_model_predictions_model_aspect
+  ON public.model_predictions (model_id, aspect);
+
+CREATE INDEX IF NOT EXISTS idx_model_predictions_dataset_id
+  ON public.model_predictions (dataset_id);
+
+ALTER TABLE public.model_predictions ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'model_predictions' AND policyname = 'model_predictions_select_policy'
+  ) THEN
+    CREATE POLICY model_predictions_select_policy
+      ON public.model_predictions FOR SELECT TO anon, authenticated USING (true);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'model_predictions' AND policyname = 'model_predictions_insert_policy'
+  ) THEN
+    CREATE POLICY model_predictions_insert_policy
+      ON public.model_predictions FOR INSERT TO anon, authenticated WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'model_predictions' AND policyname = 'model_predictions_update_policy'
+  ) THEN
+    CREATE POLICY model_predictions_update_policy
+      ON public.model_predictions FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'model_predictions' AND policyname = 'model_predictions_delete_policy'
+  ) THEN
+    CREATE POLICY model_predictions_delete_policy
+      ON public.model_predictions FOR DELETE TO anon, authenticated USING (true);
+  END IF;
+END $$;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.model_predictions TO anon, authenticated;
+GRANT USAGE, SELECT ON SEQUENCE public.model_predictions_id_seq TO anon, authenticated;
+
+-- RPC statistik akurat seluruh hasil klasifikasi data uji per model
+CREATE OR REPLACE FUNCTION public.get_model_predictions_stats(p_model_id uuid)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+AS $$
+  SELECT jsonb_build_object(
+    'model_id', p_model_id,
+    'total_rows', COUNT(*)::bigint,
+    'correct_count', COUNT(*) FILTER (WHERE is_correct)::bigint,
+    'incorrect_count', COUNT(*) FILTER (WHERE NOT is_correct)::bigint,
+    'accuracy', CASE
+      WHEN COUNT(*) > 0
+      THEN (COUNT(*) FILTER (WHERE is_correct))::double precision / COUNT(*)::double precision
+      ELSE 0::double precision
+    END
+  )
+  FROM public.model_predictions
+  WHERE model_id = p_model_id;
+$$;
+
+-- RPC upsert batch hasil klasifikasi data uji (aman, idempotent, tanpa duplikasi)
+CREATE OR REPLACE FUNCTION public.upsert_model_predictions_batch(
+  p_model_id uuid,
+  p_dataset_id uuid,
+  p_rows jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  v_upserted integer := 0;
+BEGIN
+  IF p_rows IS NULL OR jsonb_typeof(p_rows) <> 'array' OR jsonb_array_length(p_rows) = 0 THEN
+    RETURN jsonb_build_object('model_id', p_model_id, 'upserted_count', 0);
+  END IF;
+
+  INSERT INTO public.model_predictions (
+    model_id,
+    dataset_id,
+    test_index,
+    row_number,
+    review,
+    processed_text,
+    aspect,
+    actual_sentiment,
+    predicted_sentiment,
+    confidence,
+    is_correct
+  )
+  SELECT
+    p_model_id,
+    p_dataset_id,
+    x.test_index,
+    COALESCE(x.row_number, x.test_index + 1),
+    COALESCE(x.review, ''),
+    COALESCE(x.processed_text, ''),
+    COALESCE(x.aspect, ''),
+    COALESCE(x.actual_sentiment, ''),
+    COALESCE(x.predicted_sentiment, ''),
+    COALESCE(x.confidence, 0),
+    COALESCE(
+      x.is_correct,
+      (COALESCE(x.actual_sentiment, '') <> '' AND x.actual_sentiment = COALESCE(x.predicted_sentiment, ''))
+    )
+  FROM jsonb_to_recordset(p_rows) AS x(
+    test_index integer,
+    row_number integer,
+    review text,
+    processed_text text,
+    aspect text,
+    actual_sentiment text,
+    predicted_sentiment text,
+    confidence double precision,
+    is_correct boolean
+  )
+  ON CONFLICT (model_id, test_index) DO UPDATE SET
+    dataset_id = EXCLUDED.dataset_id,
+    row_number = EXCLUDED.row_number,
+    review = EXCLUDED.review,
+    processed_text = EXCLUDED.processed_text,
+    aspect = EXCLUDED.aspect,
+    actual_sentiment = EXCLUDED.actual_sentiment,
+    predicted_sentiment = EXCLUDED.predicted_sentiment,
+    confidence = EXCLUDED.confidence,
+    is_correct = EXCLUDED.is_correct;
+
+  GET DIAGNOSTICS v_upserted = ROW_COUNT;
+
+  RETURN jsonb_build_object(
+    'model_id', p_model_id,
+    'upserted_count', v_upserted
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_model_predictions_stats(uuid) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.upsert_model_predictions_batch(uuid, uuid, jsonb) TO anon, authenticated;
+
+-- Daftarkan model_predictions ke publication supabase_realtime jika tersedia
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime'
+        AND schemaname = 'public'
+        AND tablename = 'model_predictions'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.model_predictions;
+    END IF;
+  END IF;
+END $$;
+
 

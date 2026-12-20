@@ -1,14 +1,20 @@
+export function safeNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function formatPercent(value: number, decimals = 2): string {
-  return `${(value * 100).toFixed(decimals)}%`;
+  return `${(safeNumber(value) * 100).toFixed(decimals)}%`;
 }
 
 export function formatNumber(value: number): string {
-  return new Intl.NumberFormat('id-ID').format(value);
+  return new Intl.NumberFormat('id-ID').format(safeNumber(value));
 }
 
 export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  const sec = ms / 1000;
+  const safeMs = Math.max(0, safeNumber(ms));
+  if (safeMs < 1000) return `${Math.round(safeMs)} ms`;
+  const sec = safeMs / 1000;
   if (sec < 60) return `${sec.toFixed(1)} dtk`;
   const min = Math.floor(sec / 60);
   const remSec = (sec % 60).toFixed(0).padStart(2, '0');
@@ -16,9 +22,10 @@ export function formatDuration(ms: number): string {
 }
 
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  const safeBytes = Math.max(0, safeNumber(bytes));
+  if (safeBytes < 1024) return `${safeBytes} B`;
+  if (safeBytes < 1024 * 1024) return `${(safeBytes / 1024).toFixed(1)} KB`;
+  return `${(safeBytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function isPositiveLabel(label: string): boolean {

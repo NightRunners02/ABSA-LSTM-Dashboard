@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {
+  ClassificationPrediction,
   EpochMetric,
   TrainedModelArtifact,
   TrainingSpeedPreset,
@@ -765,18 +766,41 @@ class TrainingJobManager {
       snap.phaseMessage = 'Menyimpan model, bobot TF.js, tokenizer & metrik evaluasi ke Supabase...';
       await this.persistJobSnapshot(rec, true);
 
+      const testMetaSource = prepared.exportTestMeta ?? prepared.previewTestMeta;
+      const fullTestPredictions: ClassificationPrediction[] = testMetaSource.map((meta, idx) => {
+        const predId = predLabelIds[idx] ?? 0;
+        const actualId = prepared.testLabelIds[idx] ?? 0;
+        const predictedSentiment = prepared.labels[predId] ?? '';
+        const actualSentiment = meta.actualSentiment || prepared.labels[actualId] || '';
+        const rawConf = Number(predConfidences[idx] ?? 0);
+        return {
+          id: meta.id,
+          review: meta.review,
+          processedText: meta.processedText,
+          aspect: meta.aspect,
+          actualSentiment,
+          predictedSentiment,
+          confidence: Number.isFinite(rawConf) ? Math.max(0, rawConf) : 0,
+          isCorrect: predictedSentiment === actualSentiment,
+        };
+      });
+
       let savedModelId: string | null = null;
+      let predictionsStoragePath: string | null = null;
       const exported = model.exportTfjsArtifacts();
 
       try {
-        savedModelId = await this.saveCompletedModelToSupabase({
+        const saved = await this.saveCompletedModelToSupabase({
           artifact,
           exported,
           datasetId: req.datasetId,
           datasetVersion: req.datasetVersion || 1,
           datasetName: req.datasetName || 'Dataset Supabase',
           modelName: autoModelName,
+          fullTestPredictions,
         });
+        savedModelId = saved.modelId;
+        predictionsStoragePath = saved.predictionsStoragePath;
       } catch (saveErr) {
         snap.errorMessage = `Training selesai & metrik valid, namun gagal menyimpan ke Supabase: ${saveErr instanceof Error ? saveErr.message : 'Unknown error'}`;
       }
@@ -787,6 +811,8 @@ class TrainingJobManager {
         artifact,
         splitSummary: prepared.splitSummary,
         hasWeights: exported.weightData.byteLength > 0,
+        predictions: fullTestPredictions,
+        predictionsStoragePath,
       };
 
       rec.cachedResult = resultPayload;
@@ -844,11 +870,12 @@ class TrainingJobManager {
     datasetVersion: number;
     datasetName: string;
     modelName: string;
-  }): Promise<string | null> {
+    fullTestPredictions?: ClassificationPrediction[];
+  }): Promise<{ modelId: string | null; predictionsStoragePath: string | null }> {
     const { client } = getServerSupabaseClient();
-    if (!client) return null;
+    if (!client) return { modelId: null, predictionsStoragePath: null };
 
-    const { artifact, exported, datasetId, datasetVersion, datasetName, modelName } = params;
+    const { artifact, exported, datasetId, datasetVersion, datasetName, modelName, fullTestPredictions } = params;
     const modelId = crypto.randomUUID();
     const sessionId = crypto.randomUUID();
     const configId = crypto.randomUUID();
@@ -856,6 +883,7 @@ class TrainingJobManager {
 
     let weightsStoragePath: string | null = null;
     let weightsBase64: string | null = null;
+    let predictionsStoragePath: string | null = null;
 
     if (exported.weightData.byteLength > 0) {
       const storagePath = `${datasetId}/${modelId}/weights.bin`;
@@ -869,6 +897,28 @@ class TrainingJobManager {
         weightsStoragePath = storagePath;
       } else if (exported.weightData.byteLength <= 4 * 1024 * 1024) {
         weightsBase64 = Buffer.from(exported.weightData).toString('base64');
+      }
+    }
+
+    const predsToPersist =
+      Array.isArray(fullTestPredictions) && fullTestPredictions.length > 0
+        ? fullTestPredictions
+        : artifact.evaluation.previewPredictions ?? [];
+    if (predsToPersist.length > 0) {
+      try {
+        const predPath = `${datasetId}/${modelId}/test_predictions.json`;
+        const predBuf = Buffer.from(JSON.stringify(predsToPersist), 'utf8');
+        const { error: predErr } = await client.storage
+          .from('absa-models')
+          .upload(predPath, predBuf, {
+            contentType: 'application/json',
+            upsert: true,
+          });
+        if (!predErr) {
+          predictionsStoragePath = predPath;
+        }
+      } catch {
+        // Non-fatal: previewPredictions remain stored in model_metrics.evaluation_payload
       }
     }
 
@@ -1025,9 +1075,105 @@ class TrainingJobManager {
         aspect_evaluations: artifact.evaluation.aspectEvaluations,
         evaluation_payload: artifact.evaluation,
       });
+
+      // Persist ALL test predictions into public.model_predictions (chunked, idempotent, safe on older schema)
+      if (predsToPersist.length > 0) {
+        let savedPredCount = 0;
+        let useRpc = true;
+        const chunkSize = 500;
+        for (let offset = 0; offset < predsToPersist.length; offset += chunkSize) {
+          const slice = predsToPersist.slice(offset, offset + chunkSize);
+          const rpcRows = slice.map((p, idx) => ({
+            test_index: offset + idx,
+            row_number: Math.max(1, Math.floor(Number(p.id) || offset + idx + 1)),
+            review: String(p.review ?? ''),
+            processed_text: String(p.processedText ?? ''),
+            aspect: String(p.aspect ?? ''),
+            actual_sentiment: String(p.actualSentiment ?? ''),
+            predicted_sentiment: String(p.predictedSentiment ?? ''),
+            confidence: Number.isFinite(Number(p.confidence))
+              ? Math.max(0, Math.min(1, Number(p.confidence)))
+              : 0,
+            is_correct: Boolean(
+              typeof p.isCorrect === 'boolean'
+                ? p.isCorrect
+                : p.actualSentiment !== '' && p.actualSentiment === p.predictedSentiment
+            ),
+          }));
+
+          let batchOk = false;
+          let fatalStop = false;
+
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) {
+              await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt - 1)));
+            }
+            if (useRpc) {
+              const { error: rpcErr } = await client.rpc('upsert_model_predictions_batch', {
+                p_model_id: modelId,
+                p_dataset_id: datasetId,
+                p_rows: rpcRows,
+              });
+              if (!rpcErr) {
+                batchOk = true;
+                break;
+              }
+              if (
+                rpcErr.code === 'PGRST202' ||
+                rpcErr.code === 'PGRST205' ||
+                /Could not find the (function|table)/i.test(rpcErr.message)
+              ) {
+                useRpc = false;
+              } else if (rpcErr.code === '23503') {
+                fatalStop = true;
+                break;
+              } else {
+                continue;
+              }
+            }
+
+            const restRows = rpcRows.map((r) => ({
+              model_id: modelId,
+              dataset_id: datasetId,
+              ...r,
+            }));
+            const { error: restErr } = await client
+              .from('model_predictions')
+              .upsert(restRows, { onConflict: 'model_id,test_index' });
+            if (!restErr) {
+              batchOk = true;
+              break;
+            }
+            if (
+              restErr.code === 'PGRST205' ||
+              restErr.code === '42P01' ||
+              restErr.code === '23503' ||
+              /relation .*model_predictions.* does not exist/i.test(restErr.message)
+            ) {
+              fatalStop = true;
+              break;
+            }
+          }
+
+          if (fatalStop) break;
+          if (batchOk) savedPredCount += slice.length;
+        }
+
+        try {
+          const upd: Record<string, unknown> = {
+            predictions_count: savedPredCount > 0 ? savedPredCount : predsToPersist.length,
+          };
+          if (predictionsStoragePath) {
+            upd.predictions_storage_path = predictionsStoragePath;
+          }
+          await client.from('trained_models').update(upd).eq('id', modelId);
+        } catch {
+          // Non-fatal if predictions_count / predictions_storage_path not yet added
+        }
+      }
     }
 
-    return modelId;
+    return { modelId, predictionsStoragePath };
   }
 
   private async persistJobSnapshot(rec: InternalJobRecord, force: boolean) {

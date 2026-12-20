@@ -399,4 +399,6 @@ export interface CompletedTrainingResult {
   artifact: TrainedModelArtifact;
   splitSummary: TrainingSplitSummary;
   hasWeights: boolean;
+  predictions?: ClassificationPrediction[];
+  predictionsStoragePath?: string | null;
 }

@@ -181,6 +181,8 @@ interface MainViewportProps {
   elapsedMs: number;
   trainError: string | null;
   trainedArtifact: TrainedModelArtifact | null;
+  predictionsVersion: number;
+  predictionsSource: 'worker' | 'database' | 'storage' | 'preview' | null;
   hasLiveTfModel: boolean;
   trainingRuns: TrainedModelArtifact[];
   supabaseSync: SupabaseSyncStatus;
@@ -271,6 +273,8 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
   elapsedMs,
   trainError,
   trainedArtifact,
+  predictionsVersion,
+  predictionsSource,
   hasLiveTfModel,
   trainingRuns,
   supabaseSync,
@@ -489,6 +493,8 @@ const MainViewport: React.FC<MainViewportProps> = React.memo(({
             <ResultsTableView
               artifact={trainedArtifact}
               hasDataset={totalRowsCount > 0}
+              predictionsVersion={predictionsVersion}
+              predictionsSource={predictionsSource}
               onGoToDataset={goToDataset}
               onGoToModeling={goToModeling}
             />
@@ -551,6 +557,10 @@ export default function App() {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [trainError, setTrainError] = useState<string | null>(null);
   const [trainedArtifact, setTrainedArtifact] = useState<TrainedModelArtifact | null>(null);
+  const [predictionsVersion, setPredictionsVersion] = useState(0);
+  const [predictionsSource, setPredictionsSource] = useState<
+    'worker' | 'database' | 'storage' | 'preview' | null
+  >(null);
   const [trainingRuns, setTrainingRuns] = useState<TrainedModelArtifact[]>([]);
   const [hasLiveTfModel, setHasLiveTfModel] = useState(false);
   const [backendCapabilities, setBackendCapabilities] = useState<TrainingBackendCapabilities | null>(null);
@@ -1376,6 +1386,15 @@ export default function App() {
               completedJobIdsRef.current.add(jobId);
               try {
                 const res = await fetchBackendTrainingResult(jobId);
+                const predsToLoad =
+                  Array.isArray(res.predictions) && res.predictions.length > 0
+                    ? res.predictions
+                    : res.artifact.evaluation?.previewPredictions ?? [];
+                if (predsToLoad.length > 0) {
+                  await dataWorkerClient.setPredictions(predsToLoad).catch(() => {});
+                  setPredictionsVersion((v) => v + 1);
+                  setPredictionsSource('database');
+                }
                 setTrainedArtifact(res.artifact);
                 setTrainingRuns((prev) => [res.artifact, ...prev.filter((r) => r.trainedAt !== res.artifact.trainedAt)]);
                 setHasLiveTfModel(res.hasWeights);
@@ -1384,7 +1403,7 @@ export default function App() {
                   setSupabaseSaveStatus({
                     state: 'saved',
                     runId: res.modelId,
-                    message: `Model "${res.artifact.modelName || 'ABSA-LSTM'}" selesai dilatih di server & tersimpan di Supabase.`,
+                    message: `Model "${res.artifact.modelName || 'ABSA-LSTM'}" & hasil klasifikasi testing selesai dilatih & tersimpan di Supabase.`,
                   });
                   refreshSupabaseCatalog().catch(() => {});
                 } else {
@@ -1427,10 +1446,20 @@ export default function App() {
     let mounted = true;
     fetchTrainingCapabilities()
       .then((caps) => {
-        if (mounted) setBackendCapabilities(caps);
+        if (
+          mounted &&
+          caps &&
+          Array.isArray(caps.availableBackends) &&
+          typeof caps.freeMemMb === 'number' &&
+          Number.isFinite(caps.freeMemMb) &&
+          typeof caps.totalMemMb === 'number' &&
+          Number.isFinite(caps.totalMemMb)
+        ) {
+          setBackendCapabilities(caps);
+        }
       })
       .catch(() => {
-        // Backend training API optional if running static preview
+        // Backend training API optional if running static preview (e.g., Vercel)
       });
 
     listBackendTrainingJobs(15)
@@ -1475,6 +1504,15 @@ export default function App() {
       } else if (job.status === 'completed') {
         try {
           const res = await fetchBackendTrainingResult(job.jobId);
+          const predsToLoad =
+            Array.isArray(res.predictions) && res.predictions.length > 0
+              ? res.predictions
+              : res.artifact.evaluation?.previewPredictions ?? [];
+          if (predsToLoad.length > 0) {
+            await dataWorkerClient.setPredictions(predsToLoad).catch(() => {});
+            setPredictionsVersion((v) => v + 1);
+            setPredictionsSource(res.predictions?.length ? 'database' : 'preview');
+          }
           setTrainedArtifact(res.artifact);
           setHasLiveTfModel(res.hasWeights);
           if (res.modelId) setActiveLoadedModelId(res.modelId);
@@ -1565,6 +1603,18 @@ export default function App() {
 
       setTrainingPhase('Menyimpan indeks hasil klasifikasi ke Web Worker...');
       await dataWorkerClient.setPredictionArrays({ predLabelIds, predConfidences });
+      setPredictionsVersion((v) => v + 1);
+      setPredictionsSource('worker');
+
+      let fullPredictionsForSave = enrichedArtifact.evaluation.previewPredictions ?? [];
+      try {
+        const extracted = await dataWorkerClient.getAllPredictions(100000);
+        if (extracted.rows.length > 0) {
+          fullPredictionsForSave = extracted.rows;
+        }
+      } catch {
+        // Fallback to previewPredictions
+      }
 
       if (liveTfModelRef.current) {
         try {
@@ -1598,11 +1648,12 @@ export default function App() {
         setSupabaseSaveStatus({
           state: 'saving',
           runId: null,
-          message: 'Menyimpan riwayat training & metrik evaluasi ke Supabase...',
+          message: 'Menyimpan riwayat training, metrik & hasil klasifikasi ke Supabase...',
         });
         saveTrainedModelToSupabase({
           artifact: enrichedArtifact,
           serializedModel: serializedModel ?? null,
+          fullPredictions: fullPredictionsForSave,
           datasetId: activeSupabaseDataset?.id ?? null,
           datasetVersion: activeSupabaseDataset?.currentVersion ?? 1,
           datasetName,
@@ -1614,7 +1665,7 @@ export default function App() {
             setSupabaseSaveStatus({
               state: 'saved',
               runId: modelId,
-              message: `Model "${autoName}" & hasil evaluasi tersimpan di Supabase.`,
+              message: `Model "${autoName}", metrik evaluasi & ${formatNumber(fullPredictionsForSave.length)} hasil klasifikasi tersimpan di Supabase.`,
             });
             setSavedSupabaseModels((prev) => [
               summary,
@@ -1675,9 +1726,19 @@ export default function App() {
         message: `Menyimpan model "${modelName}" ke Supabase...`,
       });
       try {
+        let fullPredictions = trainedArtifact.evaluation.previewPredictions ?? [];
+        try {
+          const extracted = await dataWorkerClient.getAllPredictions(100000);
+          if (extracted.rows.length > 0) {
+            fullPredictions = extracted.rows;
+          }
+        } catch {
+          // fallback to previewPredictions
+        }
         const { modelId, summary } = await saveTrainedModelToSupabase({
           artifact: { ...trainedArtifact, modelName },
           serializedModel: serializedModelRef.current,
+          fullPredictions,
           datasetId: trainedArtifact.datasetId ?? activeSupabaseDataset?.id ?? null,
           datasetVersion:
             trainedArtifact.datasetVersion ?? activeSupabaseDataset?.currentVersion ?? 1,
@@ -1756,8 +1817,40 @@ export default function App() {
           setLstmConfig(bundle.artifact.config);
         }
 
-        // Clear any previous worker prediction cache before associating model with dataset
+        // Restore exact saved test predictions (model_predictions DB -> Storage JSON -> previewPredictions)
+        const loadedPredictions =
+          Array.isArray(bundle.predictions) && bundle.predictions.length > 0
+            ? bundle.predictions
+            : bundle.artifact.evaluation?.previewPredictions ?? [];
+        const resolvedSource: 'database' | 'storage' | 'preview' =
+          bundle.predictionsSource ?? 'preview';
+
+        const evalTotal = Number(
+          bundle.artifact.evaluation?.totalSamples ?? bundle.artifact.testSize ?? loadedPredictions.length
+        );
+        const evalCorrect = Number(bundle.artifact.evaluation?.correctCount ?? 0);
+        const evalAccuracy =
+          evalTotal > 0
+            ? evalCorrect > 0
+              ? evalCorrect / evalTotal
+              : Number(bundle.artifact.evaluation?.accuracy ?? 0)
+            : 0;
+        const resolvedCorrect =
+          evalCorrect > 0 ? evalCorrect : Math.round(evalTotal * evalAccuracy);
+        const sourceLabel =
+          resolvedSource === 'database'
+            ? 'Supabase DB'
+            : resolvedSource === 'storage'
+              ? 'Supabase Storage'
+              : 'pratinjau model lama';
+
+        // Clear any previous worker prediction cache before loading the model's predictions
         await dataWorkerClient.clearPredictions().catch(() => {});
+        if (loadedPredictions.length > 0) {
+          await dataWorkerClient.setPredictions(loadedPredictions).catch(() => {});
+        }
+        setPredictionsVersion((v) => v + 1);
+        setPredictionsSource(resolvedSource);
 
         setTrainedArtifact(bundle.artifact);
         setActiveLoadedModelId(summary.id);
@@ -1776,14 +1869,14 @@ export default function App() {
           : undefined;
 
         if (!matchedDataset || summary.datasetDeletedAt) {
-          // Source dataset is missing or deleted -> NEVER silently swap active dataset
+          // Source dataset is missing or deleted -> keep model's saved classification results loaded!
           setModelWarningMessage(
-            `Peringatan: Dataset sumber "${summary.datasetName}" (v${summary.datasetVersion}) yang digunakan saat training model "${summary.modelName}" sudah dihapus atau belum tersedia di Supabase. Dataset aktif saat ini tetap dipertahankan tanpa perubahan.`
+            `Peringatan: Dataset sumber "${summary.datasetName}" (v${summary.datasetVersion}) yang digunakan saat training model "${summary.modelName}" sudah dihapus atau belum tersedia di Supabase. Metrik & hasil klasifikasi tersimpan model tetap ditampilkan.`
           );
           setSupabaseSaveStatus({
             state: 'saved',
             runId: summary.id,
-            message: `Model "${summary.modelName}" dimuat (tanpa mengganti dataset aktif karena dataset sumber tidak tersedia).`,
+            message: `Model "${summary.modelName}" dimuat · ${formatNumber(loadedPredictions.length)} dari ${formatNumber(evalTotal)} data uji (${formatNumber(resolvedCorrect)} benar / ${formatPercent(evalAccuracy)}) · sumber: ${sourceLabel}.`,
           });
           return;
         }
@@ -1800,6 +1893,12 @@ export default function App() {
             targetVersion: summary.datasetVersion,
           });
           if (!ok) {
+            // Re-ensure loaded predictions stay available even if dataset failed to load
+            if (loadedPredictions.length > 0) {
+              await dataWorkerClient.setPredictions(loadedPredictions).catch(() => {});
+              setPredictionsVersion((v) => v + 1);
+              setPredictionsSource(resolvedSource);
+            }
             setModelWarningMessage(
               `Gagal memuat dataset sumber "${matchedDataset.fileName}" (v${summary.datasetVersion}) untuk model "${summary.modelName}".`
             );
@@ -1807,17 +1906,17 @@ export default function App() {
           }
         }
 
-        // Sync restored preprocessing & preview predictions to the freshly aligned worker dataset
+        // Sync restored preprocessing & saved test predictions to the freshly aligned worker dataset
         if (bundle.artifact.preprocessingConfig) {
           await dataWorkerClient
             .setPreprocessing(bundle.artifact.preprocessingConfig)
             .then((res) => setPreprocessingSummary(res.preprocessingSummary))
             .catch(() => {});
         }
-        if (bundle.artifact.evaluation.previewPredictions?.length > 0) {
-          await dataWorkerClient
-            .setPredictions(bundle.artifact.evaluation.previewPredictions)
-            .catch(() => {});
+        if (loadedPredictions.length > 0) {
+          await dataWorkerClient.setPredictions(loadedPredictions).catch(() => {});
+          setPredictionsVersion((v) => v + 1);
+          setPredictionsSource(resolvedSource);
         }
 
         if (matchedDataset.currentVersion !== summary.datasetVersion && !matchedDataset.storagePath) {
@@ -1829,7 +1928,7 @@ export default function App() {
         setSupabaseSaveStatus({
           state: 'saved',
           runId: summary.id,
-          message: `Model "${summary.modelName}" beserta konfigurasi, tokenizer (${formatNumber(bundle.artifact.vocabSize)} kata), dan dataset "${matchedDataset.fileName}" (v${summary.datasetVersion}) berhasil dimuat.`,
+          message: `Model "${summary.modelName}" dimuat · ${formatNumber(loadedPredictions.length)} dari ${formatNumber(evalTotal)} data uji (${formatNumber(resolvedCorrect)} benar / ${formatPercent(evalAccuracy)}) · sumber: ${sourceLabel} · dataset "${matchedDataset.fileName}" (v${summary.datasetVersion}).`,
         });
       } catch (err) {
         setTrainError(
@@ -2614,6 +2713,8 @@ export default function App() {
           elapsedMs={elapsedMs}
           trainError={trainError}
           trainedArtifact={trainedArtifact}
+          predictionsVersion={predictionsVersion}
+          predictionsSource={predictionsSource}
           hasLiveTfModel={hasLiveTfModel}
           trainingRuns={trainingRuns}
           supabaseSync={supabaseSync}

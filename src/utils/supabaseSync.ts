@@ -1,6 +1,8 @@
 import {
+  ClassificationPrediction,
   ColumnMapping,
   DatasetValidationReport,
+  EpochMetric,
   EvaluationReport,
   OverviewSummary,
   PreprocessingSummary,
@@ -116,6 +118,8 @@ export interface SavedModelSummary {
   trainingDurationMs: number;
   epochsCompleted: number;
   hasWeights: boolean;
+  predictionsCount?: number;
+  predictionsStoragePath?: string | null;
   createdAt: string;
   sourceTable: 'trained_models' | 'absa_training_runs';
 }
@@ -177,6 +181,400 @@ export interface LoadedModelBundle {
   summary: SavedModelSummary;
   artifact: TrainedModelArtifact;
   serializedModel: SerializedTfModel | null;
+  predictions: ClassificationPrediction[];
+  predictionsSource: 'database' | 'storage' | 'preview';
+}
+
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function normalizePredictionsList(raw: unknown): ClassificationPrediction[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ClassificationPrediction[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== 'object') continue;
+    const actualSentiment = String(item.actualSentiment ?? item.actual_sentiment ?? '');
+    const predictedSentiment = String(item.predictedSentiment ?? item.predicted_sentiment ?? '');
+    out.push({
+      id: toFiniteNumber(item.id ?? item.row_number, i + 1),
+      review: String(item.review ?? item.comment ?? ''),
+      processedText: String(item.processedText ?? item.processed_text ?? ''),
+      aspect: String(item.aspect ?? ''),
+      actualSentiment,
+      predictedSentiment,
+      confidence: Math.max(0, Math.min(1, toFiniteNumber(item.confidence, 0))),
+      isCorrect:
+        typeof item.isCorrect === 'boolean'
+          ? item.isCorrect
+          : typeof item.is_correct === 'boolean'
+            ? item.is_correct
+            : actualSentiment !== '' && actualSentiment === predictedSentiment,
+    });
+  }
+  return out;
+}
+
+function isMissingTableOrFnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = err.code ?? '';
+  const msg = err.message ?? '';
+  return (
+    code === 'PGRST205' ||
+    code === 'PGRST202' ||
+    code === '42P01' ||
+    /relation .* does not exist|Could not find the (table|function)/i.test(msg)
+  );
+}
+
+async function saveModelPredictionsToSupabase(params: {
+  client: NonNullable<typeof supabase>;
+  modelId: string;
+  datasetId: string | null;
+  predictions: ClassificationPrediction[];
+  clearExisting: boolean;
+  persistDbRows: boolean;
+}): Promise<{ predictionsStoragePath: string | null; savedDbCount: number }> {
+  const { client, modelId, datasetId, predictions, clearExisting, persistDbRows } = params;
+  if (predictions.length === 0) {
+    return { predictionsStoragePath: null, savedDbCount: 0 };
+  }
+
+  let predictionsStoragePath: string | null = null;
+  try {
+    const predPath = `${datasetId || 'local'}/${modelId}/test_predictions.json`;
+    const predBlob = new Blob([JSON.stringify(predictions)], {
+      type: 'application/json',
+    });
+    const { error: uploadErr } = await client.storage.from('absa-models').upload(predPath, predBlob, {
+      contentType: 'application/json',
+      upsert: true,
+    });
+    if (!uploadErr) {
+      predictionsStoragePath = predPath;
+    }
+  } catch {
+    // Non-fatal: continue saving directly to public.model_predictions
+  }
+
+  let savedDbCount = 0;
+  if (persistDbRows) {
+    let tableAvailable = true;
+    if (clearExisting) {
+      const { error: delErr } = await client
+        .from('model_predictions')
+        .delete()
+        .eq('model_id', modelId);
+      if (isMissingTableOrFnError(delErr)) {
+        tableAvailable = false;
+      }
+    }
+
+    if (tableAvailable) {
+      const chunkSize = 500;
+      let useRpc = true;
+      for (let offset = 0; offset < predictions.length; offset += chunkSize) {
+        const slice = predictions.slice(offset, offset + chunkSize);
+        const rpcRows = slice.map((p, idx) => ({
+          test_index: offset + idx,
+          row_number: Math.max(1, Math.floor(toFiniteNumber(p.id, offset + idx + 1))),
+          review: String(p.review ?? ''),
+          processed_text: String(p.processedText ?? ''),
+          aspect: String(p.aspect ?? ''),
+          actual_sentiment: String(p.actualSentiment ?? ''),
+          predicted_sentiment: String(p.predictedSentiment ?? ''),
+          confidence: Math.max(0, Math.min(1, toFiniteNumber(p.confidence, 0))),
+          is_correct: Boolean(
+            typeof p.isCorrect === 'boolean'
+              ? p.isCorrect
+              : p.actualSentiment !== '' && p.actualSentiment === p.predictedSentiment
+          ),
+        }));
+
+        let batchOk = false;
+        let fatalStop = false;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) {
+            await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt - 1)));
+          }
+
+          if (useRpc) {
+            const { error: rpcErr } = await client.rpc('upsert_model_predictions_batch', {
+              p_model_id: modelId,
+              p_dataset_id: datasetId,
+              p_rows: rpcRows,
+            });
+            if (!rpcErr) {
+              batchOk = true;
+              break;
+            }
+            if (isMissingTableOrFnError(rpcErr)) {
+              useRpc = false;
+            } else if (rpcErr.code === '23503') {
+              fatalStop = true;
+              break;
+            } else {
+              continue;
+            }
+          }
+
+          const restRows = rpcRows.map((r) => ({
+            model_id: modelId,
+            dataset_id: datasetId,
+            ...r,
+          }));
+          const { error: restErr } = await client
+            .from('model_predictions')
+            .upsert(restRows, { onConflict: 'model_id,test_index' });
+
+          if (!restErr) {
+            batchOk = true;
+            break;
+          }
+          if (isMissingTableOrFnError(restErr) || restErr.code === '23503') {
+            fatalStop = true;
+            break;
+          }
+        }
+
+        if (fatalStop) break;
+        if (batchOk) {
+          savedDbCount += slice.length;
+        }
+      }
+    }
+
+    // Update trained_models summary metadata (silently skipped if columns not yet added)
+    try {
+      const updatePayload: Record<string, unknown> = {
+        predictions_count: savedDbCount > 0 ? savedDbCount : predictions.length,
+      };
+      if (predictionsStoragePath) {
+        updatePayload.predictions_storage_path = predictionsStoragePath;
+      }
+      await client.from('trained_models').update(updatePayload).eq('id', modelId);
+    } catch {
+      // Non-fatal on older schemas without predictions_count / predictions_storage_path
+    }
+  }
+
+  return { predictionsStoragePath, savedDbCount };
+}
+
+async function fetchAllModelPredictionsFromSupabase(params: {
+  client: NonNullable<typeof supabase>;
+  modelId: string;
+  datasetId: string | null;
+  weightsStoragePath?: string | null;
+  predictionsStoragePath?: string | null;
+}): Promise<{ predictions: ClassificationPrediction[]; source: 'database' | 'storage' | 'preview' }> {
+  const { client, modelId, datasetId, weightsStoragePath, predictionsStoragePath } = params;
+
+  // Priority 1: Read ALL rows from public.model_predictions using keyset pagination (no 1,000-row cap)
+  try {
+    const dbRows: Array<Record<string, unknown> & { id: number; test_index: number }> = [];
+    let lastId = 0;
+    const pageSize = 1000;
+    let dbFailed = false;
+
+    while (true) {
+      const { data, error } = await client
+        .from('model_predictions')
+        .select(
+          'id, test_index, row_number, review, processed_text, aspect, actual_sentiment, predicted_sentiment, confidence, is_correct'
+        )
+        .eq('model_id', modelId)
+        .gt('id', lastId)
+        .order('id', { ascending: true })
+        .limit(pageSize);
+
+      if (error) {
+        dbFailed = true;
+        break;
+      }
+      if (!Array.isArray(data) || data.length === 0) break;
+
+      for (let i = 0; i < data.length; i++) {
+        dbRows.push(data[i] as Record<string, unknown> & { id: number; test_index: number });
+      }
+      const nextLastId = Number(data[data.length - 1].id ?? 0);
+      if (nextLastId <= lastId || data.length < pageSize) break;
+      lastId = nextLastId;
+    }
+
+    if (!dbFailed && dbRows.length > 0) {
+      dbRows.sort((a, b) => Number(a.test_index ?? 0) - Number(b.test_index ?? 0));
+      const normalized = normalizePredictionsList(dbRows);
+      if (normalized.length > 0) {
+        return { predictions: normalized, source: 'database' };
+      }
+    }
+  } catch {
+    // Fall through to Storage backup
+  }
+
+  // Priority 2: Download full test_predictions.json from Supabase Storage
+  const candidatePredPaths = Array.from(
+    new Set(
+      [
+        predictionsStoragePath || null,
+        weightsStoragePath ? weightsStoragePath.replace(/[^/]+$/, 'test_predictions.json') : null,
+        `${datasetId || 'local'}/${modelId}/test_predictions.json`,
+        `local/${modelId}/test_predictions.json`,
+      ].filter(Boolean) as string[]
+    )
+  );
+  for (const predPath of candidatePredPaths) {
+    try {
+      const { data: predBlob, error: predErr } = await client.storage
+        .from('absa-models')
+        .download(predPath);
+      if (!predErr && predBlob) {
+        const normalized = normalizePredictionsList(JSON.parse(await predBlob.text()));
+        if (normalized.length > 0) {
+          return { predictions: normalized, source: 'storage' };
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  return { predictions: [], source: 'preview' };
+}
+
+function normalizeHistoryList(raw: unknown): EpochMetric[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((entry, idx) => {
+    const e = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    return {
+      epoch: toFiniteNumber(e.epoch, idx + 1),
+      loss: toFiniteNumber(e.loss, 0),
+      acc: toFiniteNumber(e.acc ?? e.accuracy, 0),
+      valLoss: toFiniteNumber(e.valLoss ?? e.val_loss, 0),
+      valAcc: toFiniteNumber(e.valAcc ?? e.val_acc ?? e.valAccuracy, 0),
+      elapsedMs: toFiniteNumber(e.elapsedMs ?? e.elapsed_ms, 0),
+    };
+  });
+}
+
+function normalizeEvaluationReport(
+  raw: unknown,
+  fallback?: {
+    accuracy?: number;
+    macroPrecision?: number;
+    macroRecall?: number;
+    macroF1?: number;
+    weightedPrecision?: number;
+    weightedRecall?: number;
+    weightedF1?: number;
+    perClass?: unknown;
+    labels?: unknown;
+    confusionMatrix?: unknown;
+    totalSamples?: number;
+    correctCount?: number;
+    incorrectCount?: number;
+    aspectEvaluations?: unknown;
+  }
+): EvaluationReport {
+  const ev = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const rawMacro = (ev.macroAvg && typeof ev.macroAvg === 'object'
+    ? ev.macroAvg
+    : {}) as Record<string, unknown>;
+  const rawWeighted = (ev.weightedAvg && typeof ev.weightedAvg === 'object'
+    ? ev.weightedAvg
+    : {}) as Record<string, unknown>;
+  const rawPerClass = Array.isArray(ev.perClass)
+    ? ev.perClass
+    : Array.isArray(fallback?.perClass)
+      ? fallback.perClass
+      : [];
+  const rawAspects = Array.isArray(ev.aspectEvaluations)
+    ? ev.aspectEvaluations
+    : Array.isArray(fallback?.aspectEvaluations)
+      ? fallback.aspectEvaluations
+      : [];
+  const rawCm = Array.isArray(ev.confusionMatrix)
+    ? ev.confusionMatrix
+    : Array.isArray(fallback?.confusionMatrix)
+      ? fallback.confusionMatrix
+      : [];
+  const totalSamples = toFiniteNumber(ev.totalSamples ?? fallback?.totalSamples, 0);
+
+  return {
+    accuracy: toFiniteNumber(ev.accuracy ?? fallback?.accuracy, 0),
+    macroAvg: {
+      precision: toFiniteNumber(rawMacro.precision ?? fallback?.macroPrecision, 0),
+      recall: toFiniteNumber(rawMacro.recall ?? fallback?.macroRecall, 0),
+      f1Score: toFiniteNumber(rawMacro.f1Score ?? fallback?.macroF1, 0),
+      support: toFiniteNumber(rawMacro.support ?? totalSamples, 0),
+    },
+    weightedAvg: {
+      precision: toFiniteNumber(rawWeighted.precision ?? fallback?.weightedPrecision, 0),
+      recall: toFiniteNumber(rawWeighted.recall ?? fallback?.weightedRecall, 0),
+      f1Score: toFiniteNumber(rawWeighted.f1Score ?? fallback?.weightedF1, 0),
+      support: toFiniteNumber(rawWeighted.support ?? totalSamples, 0),
+    },
+    perClass: rawPerClass.map((row) => {
+      const r = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+      return {
+        label: String(r.label ?? ''),
+        precision: toFiniteNumber(r.precision, 0),
+        recall: toFiniteNumber(r.recall, 0),
+        f1Score: toFiniteNumber(r.f1Score, 0),
+        support: toFiniteNumber(r.support, 0),
+      };
+    }),
+    labels: Array.isArray(ev.labels)
+      ? ev.labels.map((l) => String(l))
+      : Array.isArray(fallback?.labels)
+        ? fallback.labels.map((l) => String(l))
+        : [],
+    confusionMatrix: rawCm.map((row) =>
+      Array.isArray(row) ? row.map((v) => toFiniteNumber(v, 0)) : []
+    ),
+    totalSamples,
+    correctCount: toFiniteNumber(ev.correctCount ?? fallback?.correctCount, 0),
+    incorrectCount: toFiniteNumber(ev.incorrectCount ?? fallback?.incorrectCount, 0),
+    actualTestCounts:
+      ev.actualTestCounts && typeof ev.actualTestCounts === 'object'
+        ? (ev.actualTestCounts as Record<string, number>)
+        : {},
+    predictedTestCounts:
+      ev.predictedTestCounts && typeof ev.predictedTestCounts === 'object'
+        ? (ev.predictedTestCounts as Record<string, number>)
+        : {},
+    aspectEvaluations: rawAspects.map((a) => {
+      const item = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+      return {
+        aspect: String(item.aspect ?? ''),
+        totalDatasetCount: toFiniteNumber(item.totalDatasetCount, 0),
+        totalTestCount: toFiniteNumber(item.totalTestCount, 0),
+        correctCount: toFiniteNumber(item.correctCount, 0),
+        incorrectCount: toFiniteNumber(item.incorrectCount, 0),
+        accuracy: toFiniteNumber(item.accuracy, 0),
+        precision: toFiniteNumber(item.precision, 0),
+        recall: toFiniteNumber(item.recall, 0),
+        f1Score: toFiniteNumber(item.f1Score, 0),
+        actualCounts:
+          item.actualCounts && typeof item.actualCounts === 'object'
+            ? (item.actualCounts as Record<string, number>)
+            : {},
+        predictedCounts:
+          item.predictedCounts && typeof item.predictedCounts === 'object'
+            ? (item.predictedCounts as Record<string, number>)
+            : {},
+        datasetSentimentCounts:
+          item.datasetSentimentCounts && typeof item.datasetSentimentCounts === 'object'
+            ? (item.datasetSentimentCounts as Record<string, number>)
+            : {},
+      };
+    }),
+    previewPredictions: normalizePredictionsList(ev.previewPredictions),
+  };
 }
 
 function normalizeName(fileName: string): string {
@@ -1822,7 +2220,7 @@ export async function fetchSavedModelsFromSupabase(): Promise<SavedModelSummary[
     client
       .from('trained_models')
       .select(
-        'id, session_id, dataset_id, dataset_version, dataset_name, dataset_deleted_at, model_name, aspect_conditioning, speed_preset, stop_reason, stop_reason_message, best_epoch, early_stopped_epoch, train_size, val_size, test_size, vocab_size, training_duration_ms, history, model_weights_storage_path, weights_base64, created_at'
+        'id, session_id, dataset_id, dataset_version, dataset_name, dataset_deleted_at, model_name, aspect_conditioning, speed_preset, stop_reason, stop_reason_message, best_epoch, early_stopped_epoch, train_size, val_size, test_size, vocab_size, training_duration_ms, history, model_weights_storage_path, weights_base64, predictions_count, predictions_storage_path, created_at'
       )
       .order('created_at', { ascending: false })
       .limit(50),
@@ -1842,7 +2240,9 @@ export async function fetchSavedModelsFromSupabase(): Promise<SavedModelSummary[
   let modelsData = modelsRes.data as Array<Record<string, unknown>> | null;
   if (
     modelsRes.error &&
-    /dataset_deleted_at|speed_preset|stop_reason|stop_reason_message/i.test(modelsRes.error.message)
+    /dataset_deleted_at|speed_preset|stop_reason|stop_reason_message|predictions_count|predictions_storage_path/i.test(
+      modelsRes.error.message
+    )
   ) {
     const fallback = await client
       .from('trained_models')
@@ -1911,6 +2311,8 @@ export async function fetchSavedModelsFromSupabase(): Promise<SavedModelSummary[
         trainingDurationMs: Number(row.training_duration_ms ?? 0),
         epochsCompleted: Array.isArray(row.history) ? row.history.length : 0,
         hasWeights: Boolean(row.model_weights_storage_path || row.weights_base64),
+        predictionsCount: row.predictions_count != null ? Number(row.predictions_count) : undefined,
+        predictionsStoragePath: (row.predictions_storage_path as string | null) ?? null,
         createdAt: String(row.created_at || ''),
         sourceTable: 'trained_models',
       });
@@ -1966,6 +2368,7 @@ export async function checkModelNameExistsInSupabase(
 export async function saveTrainedModelToSupabase(params: {
   artifact: TrainedModelArtifact;
   serializedModel?: SerializedTfModel | null;
+  fullPredictions?: ClassificationPrediction[];
   datasetId: string | null;
   datasetVersion?: number;
   datasetName: string;
@@ -1979,6 +2382,7 @@ export async function saveTrainedModelToSupabase(params: {
   const {
     artifact,
     serializedModel,
+    fullPredictions,
     datasetId,
     datasetVersion = 1,
     datasetName,
@@ -1990,6 +2394,19 @@ export async function saveTrainedModelToSupabase(params: {
   const sessionId = crypto.randomUUID();
   const configId = crypto.randomUUID();
   const nowIso = artifact.trainedAt || new Date().toISOString();
+
+  const normalizedFullPreds = normalizePredictionsList(
+    fullPredictions && fullPredictions.length > 0
+      ? fullPredictions
+      : artifact.evaluation.previewPredictions
+  );
+  const enrichedEvaluation: EvaluationReport = {
+    ...artifact.evaluation,
+    previewPredictions:
+      normalizedFullPreds.length > 0
+        ? normalizedFullPreds.slice(0, 200)
+        : normalizePredictionsList(artifact.evaluation.previewPredictions),
+  };
 
   let weightsStoragePath: string | null = null;
   let weightsBase64: string | null = null;
@@ -2049,7 +2466,7 @@ export async function saveTrainedModelToSupabase(params: {
     best_epoch: artifact.bestEpoch ?? null,
     early_stopped_epoch: artifact.earlyStoppedEpoch ?? null,
     history: artifact.history,
-    evaluation: artifact.evaluation,
+    evaluation: enrichedEvaluation,
     trained_at: nowIso,
   };
 
@@ -2202,7 +2619,7 @@ export async function saveTrainedModelToSupabase(params: {
           per_class: artifact.evaluation.perClass,
           confusion_matrix: artifact.evaluation.confusionMatrix,
           aspect_evaluations: artifact.evaluation.aspectEvaluations,
-          evaluation_payload: artifact.evaluation,
+          evaluation_payload: enrichedEvaluation,
         })
         .eq('model_id', modelId);
       if (mmUpd.error && mmUpd.error.code !== 'PGRST205') {
@@ -2233,7 +2650,7 @@ export async function saveTrainedModelToSupabase(params: {
         per_class: artifact.evaluation.perClass,
         confusion_matrix: artifact.evaluation.confusionMatrix,
         aspect_evaluations: artifact.evaluation.aspectEvaluations,
-        evaluation_payload: artifact.evaluation,
+        evaluation_payload: enrichedEvaluation,
       });
       if (mmIns.error && mmIns.error.code !== 'PGRST205') {
         throw new Error(mmIns.error.message || 'Gagal menyimpan metrik model di Supabase.');
@@ -2242,6 +2659,15 @@ export async function saveTrainedModelToSupabase(params: {
   } else if (cfgRes.error && cfgRes.error.code !== 'PGRST205') {
     throw new Error(cfgRes.error.message || 'Gagal menyimpan konfigurasi training ke Supabase.');
   }
+
+  const { predictionsStoragePath, savedDbCount } = await saveModelPredictionsToSupabase({
+    client,
+    modelId,
+    datasetId,
+    predictions: normalizedFullPreds,
+    clearExisting: Boolean(overwriteExistingId),
+    persistDbRows: !cfgRes.error,
+  });
 
   return {
     modelId,
@@ -2268,6 +2694,8 @@ export async function saveTrainedModelToSupabase(params: {
       trainingDurationMs: artifact.trainingDurationMs,
       epochsCompleted: artifact.history.length,
       hasWeights: Boolean(weightsStoragePath || weightsBase64),
+      predictionsCount: savedDbCount > 0 ? savedDbCount : normalizedFullPreds.length,
+      predictionsStoragePath,
       createdAt: nowIso,
       datasetDeletedAt: null,
       sourceTable: cfgRes.error ? 'absa_training_runs' : 'trained_models',
@@ -2322,38 +2750,41 @@ export async function loadSavedModelFromSupabase(
         }
       }
 
-      const evaluation: EvaluationReport =
-        metric?.evaluation_payload && Object.keys(metric.evaluation_payload).length > 0
-          ? (metric.evaluation_payload as EvaluationReport)
-          : {
-              accuracy: Number(metric?.accuracy ?? summary.accuracy ?? 0),
-              macroAvg: {
-                precision: Number(metric?.macro_precision ?? 0),
-                recall: Number(metric?.macro_recall ?? 0),
-                f1Score: Number(metric?.macro_f1 ?? summary.macroF1 ?? 0),
-                support: Number(metric?.total_samples ?? m.test_size ?? 0),
-              },
-              weightedAvg: {
-                precision: Number(metric?.weighted_precision ?? 0),
-                recall: Number(metric?.weighted_recall ?? 0),
-                f1Score: Number(metric?.weighted_f1 ?? summary.weightedF1 ?? 0),
-                support: Number(metric?.total_samples ?? m.test_size ?? 0),
-              },
-              perClass: Array.isArray(metric?.per_class) ? metric.per_class : [],
-              labels: Array.isArray(m.labels) ? m.labels : [],
-              confusionMatrix: Array.isArray(metric?.confusion_matrix)
-                ? metric.confusion_matrix
-                : [],
-              totalSamples: Number(metric?.total_samples ?? m.test_size ?? 0),
-              correctCount: Number(metric?.correct_count ?? 0),
-              incorrectCount: Number(metric?.incorrect_count ?? 0),
-              actualTestCounts: {},
-              predictedTestCounts: {},
-              aspectEvaluations: Array.isArray(metric?.aspect_evaluations)
-                ? metric.aspect_evaluations
-                : [],
-              previewPredictions: [],
-            };
+      const evaluation: EvaluationReport = normalizeEvaluationReport(metric?.evaluation_payload, {
+        accuracy: toFiniteNumber(metric?.accuracy ?? summary.accuracy, 0),
+        macroPrecision: toFiniteNumber(metric?.macro_precision, 0),
+        macroRecall: toFiniteNumber(metric?.macro_recall, 0),
+        macroF1: toFiniteNumber(metric?.macro_f1 ?? summary.macroF1, 0),
+        weightedPrecision: toFiniteNumber(metric?.weighted_precision, 0),
+        weightedRecall: toFiniteNumber(metric?.weighted_recall, 0),
+        weightedF1: toFiniteNumber(metric?.weighted_f1 ?? summary.weightedF1, 0),
+        perClass: metric?.per_class,
+        labels: m.labels,
+        confusionMatrix: metric?.confusion_matrix,
+        totalSamples: toFiniteNumber(metric?.total_samples ?? m.test_size, 0),
+        correctCount: toFiniteNumber(metric?.correct_count, 0),
+        incorrectCount: toFiniteNumber(metric?.incorrect_count, 0),
+        aspectEvaluations: metric?.aspect_evaluations,
+      });
+
+      const history = normalizeHistoryList(m.history);
+
+      // Priority 1: public.model_predictions (keyset pagination) -> Priority 2: Storage test_predictions.json -> Priority 3: evaluation.previewPredictions
+      const predResult = await fetchAllModelPredictionsFromSupabase({
+        client,
+        modelId: summary.id,
+        datasetId: (m.dataset_id as string | null) ?? null,
+        weightsStoragePath:
+          typeof m.model_weights_storage_path === 'string' ? m.model_weights_storage_path : null,
+        predictionsStoragePath:
+          typeof m.predictions_storage_path === 'string' ? m.predictions_storage_path : null,
+      });
+      const loadedPredictions =
+        predResult.predictions.length > 0
+          ? predResult.predictions
+          : evaluation.previewPredictions;
+      const predictionsSource: 'database' | 'storage' | 'preview' =
+        predResult.predictions.length > 0 ? predResult.source : 'preview';
 
       const artifact: TrainedModelArtifact = {
         modelName: m.model_name,
@@ -2368,7 +2799,7 @@ export async function loadSavedModelFromSupabase(
         aspectVocab: m.aspect_vocab && typeof m.aspect_vocab === 'object' ? m.aspect_vocab : {},
         labels: Array.isArray(m.labels) ? m.labels : [],
         aspects: Array.isArray(m.aspects) ? m.aspects : [],
-        history: Array.isArray(m.history) ? m.history : [],
+        history,
         trainingDurationMs: Number(m.training_duration_ms ?? 0),
         trainSize: Number(m.train_size ?? 0),
         valSize: Number(m.val_size ?? 0),
@@ -2376,14 +2807,20 @@ export async function loadSavedModelFromSupabase(
         trainedAt: m.created_at,
         bestEpoch: m.best_epoch ?? undefined,
         earlyStoppedEpoch: m.early_stopped_epoch ?? undefined,
-        lastEpoch: Array.isArray(m.history) ? m.history.length : undefined,
+        lastEpoch: history.length,
         bestValMetric: m.best_val_metric != null ? Number(m.best_val_metric) : undefined,
         stopReason: (m.stop_reason as TrainingStopReason | undefined) ?? undefined,
         stopReasonMessage: (m.stop_reason_message as string | undefined) ?? undefined,
         evaluation,
       };
 
-      return { summary, artifact, serializedModel };
+      return {
+        summary,
+        artifact,
+        serializedModel,
+        predictions: loadedPredictions,
+        predictionsSource,
+      };
     }
   }
 
@@ -2398,6 +2835,27 @@ export async function loadSavedModelFromSupabase(
     throw new Error(legErr?.message || 'Gagal memuat detail model dari Supabase.');
   }
 
+  const legEvaluation = normalizeEvaluationReport(leg.evaluation, {
+    accuracy: toFiniteNumber(leg.accuracy ?? summary.accuracy, 0),
+    macroF1: toFiniteNumber(leg.macro_f1 ?? summary.macroF1, 0),
+    weightedF1: toFiniteNumber(leg.weighted_f1 ?? summary.weightedF1, 0),
+    labels: leg.labels,
+    totalSamples: toFiniteNumber(leg.test_size, 0),
+  });
+  const legHistory = normalizeHistoryList(leg.history);
+
+  const legPredResult = await fetchAllModelPredictionsFromSupabase({
+    client,
+    modelId: summary.id,
+    datasetId: (leg.dataset_id as string | null) ?? null,
+  });
+  const legPredictions =
+    legPredResult.predictions.length > 0
+      ? legPredResult.predictions
+      : legEvaluation.previewPredictions;
+  const legPredictionsSource: 'database' | 'storage' | 'preview' =
+    legPredResult.predictions.length > 0 ? legPredResult.source : 'preview';
+
   const artifact: TrainedModelArtifact = {
     modelName: leg.model_name,
     datasetId: leg.dataset_id,
@@ -2411,7 +2869,7 @@ export async function loadSavedModelFromSupabase(
     aspectVocab: {},
     labels: Array.isArray(leg.labels) ? leg.labels : [],
     aspects: Array.isArray(leg.aspects) ? leg.aspects : [],
-    history: Array.isArray(leg.history) ? leg.history : [],
+    history: legHistory,
     trainingDurationMs: Number(leg.training_duration_ms ?? 0),
     trainSize: Number(leg.train_size ?? 0),
     valSize: Number(leg.val_size ?? 0),
@@ -2419,10 +2877,17 @@ export async function loadSavedModelFromSupabase(
     trainedAt: leg.trained_at,
     bestEpoch: leg.best_epoch ?? undefined,
     earlyStoppedEpoch: leg.early_stopped_epoch ?? undefined,
-    evaluation: leg.evaluation as EvaluationReport,
+    lastEpoch: legHistory.length,
+    evaluation: legEvaluation,
   };
 
-  return { summary, artifact, serializedModel: null };
+  return {
+    summary,
+    artifact,
+    serializedModel: null,
+    predictions: legPredictions,
+    predictionsSource: legPredictionsSource,
+  };
 }
 
 async function listStoragePrefixRecursively(
@@ -3253,17 +3718,28 @@ export async function deleteSavedModelFromSupabase(
       }
     }
   } else {
-    const { data: tmRow } = await client
+    let tmRes = await client
       .from('trained_models')
-      .select('session_id, dataset_id, model_weights_storage_path')
+      .select('session_id, dataset_id, model_weights_storage_path, predictions_storage_path')
       .eq('id', summary.id)
       .maybeSingle();
+    if (tmRes.error && /predictions_storage_path/i.test(tmRes.error.message)) {
+      tmRes = await client
+        .from('trained_models')
+        .select('session_id, dataset_id, model_weights_storage_path')
+        .eq('id', summary.id)
+        .maybeSingle();
+    }
+    const tmRow = tmRes.data as Record<string, unknown> | null;
 
     if (tmRow) {
       if (tmRow.dataset_id) datasetPrefix = String(tmRow.dataset_id);
       if (tmRow.session_id) sessionId = String(tmRow.session_id);
       if (tmRow.model_weights_storage_path) {
-        artifactPaths.add(tmRow.model_weights_storage_path);
+        artifactPaths.add(String(tmRow.model_weights_storage_path));
+      }
+      if (tmRow.predictions_storage_path) {
+        artifactPaths.add(String(tmRow.predictions_storage_path));
       }
     }
     if (sessionId) {
@@ -3318,6 +3794,14 @@ export async function deleteSavedModelFromSupabase(
   }
 
   // Fallback direct REST delete for single model without touching parent dataset
+  const { error: mpErr } = await client
+    .from('model_predictions')
+    .delete()
+    .eq('model_id', summary.id);
+  if (mpErr && !isMissingTableOrFnError(mpErr)) {
+    throw new Error(`Gagal menghapus hasil prediksi model: ${mpErr.message}`);
+  }
+
   const { error: mmErr } = await client
     .from('model_metrics')
     .delete()

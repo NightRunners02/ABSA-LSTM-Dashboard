@@ -246,6 +246,13 @@ class DataWorkerClient {
     return this.call({ type: 'EXPORT_PREDICTIONS_CSV', ...params });
   }
 
+  getAllPredictions(maxRows = 50000): Promise<{
+    rows: ClassificationPrediction[];
+    totalCount: number;
+  }> {
+    return this.call({ type: 'GET_ALL_PREDICTIONS', maxRows });
+  }
+
   loadSupabaseRows(params: {
     fileName: string;
     fileSizeBytes?: number;

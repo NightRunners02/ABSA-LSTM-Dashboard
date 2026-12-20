@@ -1609,7 +1609,7 @@ self.onmessage = async (event: MessageEvent) => {
               Aspect: p.aspect,
               Actual_Sentiment: p.actualSentiment,
               Predicted_Sentiment: p.predictedSentiment,
-              Confidence: Number(p.confidence.toFixed(4)),
+              Confidence: Number((Number.isFinite(Number(p.confidence)) ? Number(p.confidence) : 0).toFixed(4)),
               Status: p.isCorrect ? 'Correct' : 'Incorrect',
             });
           }
@@ -1620,6 +1620,51 @@ self.onmessage = async (event: MessageEvent) => {
           id,
           type: 'RESULT',
           payload: { csvText, count: exportRows.length },
+        });
+        break;
+      }
+
+      case 'GET_ALL_PREDICTIONS': {
+        const { maxRows = 50000 } = msg as { maxRows?: number };
+        const cap = Math.max(1, Math.floor(maxRows));
+        const store = state.predStore;
+
+        if (store) {
+          const commentCol = getColumnArray(state.mapping.comment);
+          const limit = Math.min(store.totalCount, cap);
+          const rows: ClassificationPrediction[] = [];
+          for (let i = 0; i < limit; i++) {
+            const pos = store.testPositions[i];
+            const rIdx = state.activeIndices[pos];
+            const origComment = getCellValue(commentCol, rIdx);
+            const processedText = state.processedTexts[pos] ?? '';
+            const actualSentiment = store.labels[store.actualLabelIds[i]] ?? '';
+            const predictedSentiment = store.labels[store.predLabelIds[i]] ?? '';
+            const aspect = store.aspects[store.aspectIds[i]] ?? '';
+            rows.push({
+              id: rIdx + 1,
+              review: origComment || processedText,
+              processedText,
+              aspect,
+              actualSentiment,
+              predictedSentiment,
+              confidence: Math.max(0, Number(store.predConfidences[i] ?? 0)),
+              isCorrect: store.predLabelIds[i] === store.actualLabelIds[i],
+            });
+          }
+          self.postMessage({
+            id,
+            type: 'RESULT',
+            payload: { rows, totalCount: store.totalCount },
+          });
+          break;
+        }
+
+        const preds = state.predictions.slice(0, cap);
+        self.postMessage({
+          id,
+          type: 'RESULT',
+          payload: { rows: preds, totalCount: state.predictions.length },
         });
         break;
       }

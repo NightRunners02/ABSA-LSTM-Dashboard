@@ -1,4 +1,5 @@
 import type {
+  ClassificationPrediction,
   EpochMetric,
   LstmConfig,
   PreprocessingConfig,
@@ -153,6 +154,13 @@ export interface PreparedServerDataset {
     aspect: string;
     actualSentiment: string;
   }>;
+  exportTestMeta?: Array<{
+    id: number;
+    review: string;
+    processedText: string;
+    aspect: string;
+    actualSentiment: string;
+  }>;
   splitSummary: TrainingSplitSummary;
 }
 
@@ -162,4 +170,6 @@ export interface CompletedTrainingResult {
   artifact: TrainedModelArtifact;
   splitSummary: TrainingSplitSummary;
   hasWeights: boolean;
+  predictions?: ClassificationPrediction[];
+  predictionsStoragePath?: string | null;
 }

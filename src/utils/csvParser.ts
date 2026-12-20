@@ -66,7 +66,7 @@ export function exportPredictionsToCsv(
     Aspect: p.aspect,
     Actual_Sentiment: p.actualSentiment,
     Predicted_Sentiment: p.predictedSentiment,
-    Confidence: Number(p.confidence.toFixed(4)),
+    Confidence: Number((Number.isFinite(Number(p.confidence)) ? Number(p.confidence) : 0).toFixed(4)),
     Status: p.isCorrect ? 'Correct' : 'Incorrect',
   }));
 

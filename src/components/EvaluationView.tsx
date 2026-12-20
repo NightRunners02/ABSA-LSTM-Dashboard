@@ -53,7 +53,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
     };
   }, []);
 
-  if (!hasDataset) {
+  if (!hasDataset && !artifact) {
     return (
       <EmptyStatePanel
         variant="no-dataset"
@@ -77,11 +77,18 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
     );
   }
 
-  const { evaluation, history, config } = artifact;
-  const { labels, confusionMatrix, perClass, macroAvg, weightedAvg } = evaluation;
+  const { evaluation, history = [], config } = artifact;
+  const safeNum = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const labels = Array.isArray(evaluation?.labels) ? evaluation.labels : [];
+  const confusionMatrix = Array.isArray(evaluation?.confusionMatrix) ? evaluation.confusionMatrix : [];
+  const perClass = Array.isArray(evaluation?.perClass) ? evaluation.perClass : [];
+  const macroAvg = evaluation?.macroAvg ?? { precision: 0, recall: 0, f1Score: 0, support: 0 };
+  const weightedAvg = evaluation?.weightedAvg ?? { precision: 0, recall: 0, f1Score: 0, support: 0 };
+  const optimizerName = String(config?.optimizer || 'adam').toUpperCase();
+  const testSplitPct = Math.round(safeNum(config?.testSplit ?? 0.1) * 100);
 
-  const actualCounts = evaluation.actualTestCounts ?? {};
-  const predCounts = evaluation.predictedTestCounts ?? {};
+  const actualCounts = evaluation?.actualTestCounts ?? {};
+  const predCounts = evaluation?.predictedTestCounts ?? {};
 
   const actualPieData = labels.map((label) => {
     const color = getSentimentColor(label);
@@ -150,7 +157,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
             Evaluasi Model ABSA-LSTM pada Testing Dataset
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Dihitung langsung dari {formatNumber(evaluation.totalSamples)} data uji tak terlihat ({formatDuration(artifact.trainingDurationMs)} durasi training · Optimizer {config.optimizer.toUpperCase()} · {history.length} epoch).
+            Dihitung langsung dari {formatNumber(evaluation.totalSamples)} data uji tak terlihat ({formatDuration(artifact.trainingDurationMs)} durasi training · Optimizer {optimizerName} · {history.length} epoch).
           </p>
         </div>
         <button
@@ -211,7 +218,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
             {formatNumber(evaluation.totalSamples)}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-            Split: {Math.round(config.testSplit * 100)}% test
+            Split: {testSplitPct}% test
           </div>
         </div>
       </section>
@@ -246,13 +253,13 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
                       {row.label}
                     </td>
                     <td className="py-3 px-4 text-right text-slate-800 dark:text-slate-200">
-                      {row.precision.toFixed(4)}
+                      {safeNum(row.precision).toFixed(4)}
                     </td>
                     <td className="py-3 px-4 text-right text-slate-800 dark:text-slate-200">
-                      {row.recall.toFixed(4)}
+                      {safeNum(row.recall).toFixed(4)}
                     </td>
                     <td className="py-3 px-4 text-right text-slate-900 dark:text-slate-100 font-semibold">
-                      {row.f1Score.toFixed(4)}
+                      {safeNum(row.f1Score).toFixed(4)}
                     </td>
                     <td className="py-3 px-4 text-right text-slate-500 dark:text-slate-400">
                       {formatNumber(row.support)}
@@ -267,7 +274,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
                   <td className="py-3 px-4 text-right text-slate-400 dark:text-slate-500">-</td>
                   <td className="py-3 px-4 text-right text-slate-400 dark:text-slate-500">-</td>
                   <td className="py-3 px-4 text-right text-emerald-600 dark:text-emerald-400 font-semibold">
-                    {evaluation.accuracy.toFixed(4)}
+                    {safeNum(evaluation.accuracy).toFixed(4)}
                   </td>
                   <td className="py-3 px-4 text-right text-slate-700 dark:text-slate-300">
                     {formatNumber(evaluation.totalSamples)}
@@ -279,13 +286,13 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
                     Macro Average
                   </td>
                   <td className="py-3 px-4 text-right text-slate-800 dark:text-slate-200">
-                    {macroAvg.precision.toFixed(4)}
+                    {safeNum(macroAvg.precision).toFixed(4)}
                   </td>
                   <td className="py-3 px-4 text-right text-slate-800 dark:text-slate-200">
-                    {macroAvg.recall.toFixed(4)}
+                    {safeNum(macroAvg.recall).toFixed(4)}
                   </td>
                   <td className="py-3 px-4 text-right text-blue-600 dark:text-blue-400 font-semibold">
-                    {macroAvg.f1Score.toFixed(4)}
+                    {safeNum(macroAvg.f1Score).toFixed(4)}
                   </td>
                   <td className="py-3 px-4 text-right text-slate-500 dark:text-slate-400">
                     {formatNumber(macroAvg.support)}
@@ -297,13 +304,13 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
                     Weighted Average
                   </td>
                   <td className="py-3 px-4 text-right text-slate-800 dark:text-slate-200">
-                    {weightedAvg.precision.toFixed(4)}
+                    {safeNum(weightedAvg.precision).toFixed(4)}
                   </td>
                   <td className="py-3 px-4 text-right text-slate-800 dark:text-slate-200">
-                    {weightedAvg.recall.toFixed(4)}
+                    {safeNum(weightedAvg.recall).toFixed(4)}
                   </td>
                   <td className="py-3 px-4 text-right text-blue-600 dark:text-blue-400 font-semibold">
-                    {weightedAvg.f1Score.toFixed(4)}
+                    {safeNum(weightedAvg.f1Score).toFixed(4)}
                   </td>
                   <td className="py-3 px-4 text-right text-slate-500 dark:text-slate-400">
                     {formatNumber(weightedAvg.support)}
@@ -342,7 +349,8 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
               </thead>
               <tbody>
                 {labels.map((actualLabel, rIdx) => {
-                  const rowSum = confusionMatrix[rIdx].reduce((s, n) => s + n, 0);
+                  const cmRow = Array.isArray(confusionMatrix[rIdx]) ? confusionMatrix[rIdx] : [];
+                  const rowSum = cmRow.reduce((s, n) => s + safeNum(n), 0);
                   return (
                     <tr key={actualLabel}>
                       <td
@@ -350,13 +358,14 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
                       >
                         {actualLabel}
                       </td>
-                      {confusionMatrix[rIdx].map((val, cIdx) => {
+                      {cmRow.map((val, cIdx) => {
+                        const safeVal = safeNum(val);
                         const isDiag = rIdx === cIdx;
-                        const intensity = val / maxCmVal;
-                        const pct = rowSum > 0 ? (val / rowSum) * 100 : 0;
+                        const intensity = safeVal / maxCmVal;
+                        const pct = rowSum > 0 ? (safeVal / rowSum) * 100 : 0;
                         const bgStyle = isDiag
                           ? `rgba(16, 185, 129, ${0.12 + intensity * 0.42})`
-                          : `rgba(244, 63, 94, ${val === 0 ? 0.04 : 0.1 + intensity * 0.36})`;
+                          : `rgba(244, 63, 94, ${safeVal === 0 ? 0.04 : 0.1 + intensity * 0.36})`;
 
                         return (
                           <td
@@ -365,7 +374,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = React.memo(({
                             className="p-3 border border-slate-200 dark:border-slate-800 text-center rounded-sm"
                           >
                             <div className="text-base font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                              {formatNumber(val)}
+                              {formatNumber(safeVal)}
                             </div>
                             <div className="text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300 mt-0.5">
                               {pct.toFixed(1)}%

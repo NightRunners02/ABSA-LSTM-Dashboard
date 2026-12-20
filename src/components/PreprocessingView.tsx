@@ -267,7 +267,7 @@ export const PreprocessingView: React.FC<PreprocessingViewProps> = React.memo(({
             <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800/80 rounded-xl p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">Rata-rata Panjang</div>
               <div className="text-2xl font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 mt-1">
-                {summary.avgLength.toFixed(1)}
+                {Number(summary.avgLength ?? 0).toFixed(1)}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">token / ulasan</div>
             </div>

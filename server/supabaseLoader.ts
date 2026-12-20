@@ -865,18 +865,24 @@ export async function loadAndPrepareServerDataset(params: {
     };
   });
 
-  // Keep up to 250 preview test items for ResultsTable / Evaluation preview
+  // Keep up to 250 preview test items for Evaluation preview and up to 50,000 for Supabase model_predictions & test_predictions.json
   const previewLimit = Math.min(250, testIdx.length);
+  const exportLimit = Math.min(50000, testIdx.length);
   const previewTestMeta = [];
-  for (let i = 0; i < previewLimit; i++) {
+  const exportTestMeta = [];
+  for (let i = 0; i < exportLimit; i++) {
     const row = cached.rows[testIdx[i]];
-    previewTestMeta.push({
+    const item = {
       id: row.rowNumber || i + 1,
       review: row.comment || row.processedText,
       processedText: row.processedText,
       aspect: row.aspect,
       actualSentiment: row.sentiment,
-    });
+    };
+    if (i < previewLimit) {
+      previewTestMeta.push(item);
+    }
+    exportTestMeta.push(item);
   }
 
   const splitSummary: TrainingSplitSummary = {
@@ -917,6 +923,7 @@ export async function loadAndPrepareServerDataset(params: {
     testLabelIds: testEnc.lblIds,
     datasetAspectBase,
     previewTestMeta,
+    exportTestMeta,
     splitSummary,
   };
 }

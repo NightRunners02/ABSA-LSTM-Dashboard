@@ -392,10 +392,10 @@ export const AspectAnalysisView: React.FC<AspectAnalysisViewProps> = React.memo(
     () =>
       chartAspectRows.map((row) => ({
         aspect: row.aspect,
-        Accuracy: Number((row.accuracy * 100).toFixed(2)),
-        Precision: Number((row.precision * 100).toFixed(2)),
-        Recall: Number((row.recall * 100).toFixed(2)),
-        'F1-Score': Number((row.f1Score * 100).toFixed(2)),
+        Accuracy: Number((Number(row.accuracy ?? 0) * 100).toFixed(2)),
+        Precision: Number((Number(row.precision ?? 0) * 100).toFixed(2)),
+        Recall: Number((Number(row.recall ?? 0) * 100).toFixed(2)),
+        'F1-Score': Number((Number(row.f1Score ?? 0) * 100).toFixed(2)),
       })),
     [chartAspectRows]
   );

@@ -19,6 +19,8 @@ import { EmptyStatePanel } from './EmptyStatePanel';
 interface ResultsTableViewProps {
   artifact: TrainedModelArtifact | null;
   hasDataset: boolean;
+  predictionsVersion?: number;
+  predictionsSource?: 'worker' | 'database' | 'storage' | 'preview' | null;
   onGoToDataset: () => void;
   onGoToModeling: () => void;
 }
@@ -71,6 +73,8 @@ const PredictionRow = React.memo<PredictionRowProps>(({ row, num }) => (
 export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
   artifact,
   hasDataset,
+  predictionsVersion = 0,
+  predictionsSource = null,
   onGoToDataset,
   onGoToModeling,
 }) => {
@@ -89,6 +93,36 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
   const [totalPages, setTotalPages] = useState(1);
   const [isQuerying, setIsQuerying] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [usingFallbackPreview, setUsingFallbackPreview] = useState(false);
+
+  const filterLocalPreview = (previewRows: ClassificationPrediction[]) => {
+    const q = debouncedSearch.trim().toLowerCase();
+    const filtered: ClassificationPrediction[] = [];
+    let correct = 0;
+    for (let i = 0; i < previewRows.length; i++) {
+      const p = previewRows[i];
+      if (aspectFilter !== 'ALL' && p.aspect !== aspectFilter) continue;
+      if (
+        sentimentFilter !== 'ALL' &&
+        p.actualSentiment !== sentimentFilter &&
+        p.predictedSentiment !== sentimentFilter
+      ) {
+        continue;
+      }
+      if (statusFilter === 'CORRECT' && !p.isCorrect) continue;
+      if (statusFilter === 'INCORRECT' && p.isCorrect) continue;
+      if (
+        q &&
+        !String(p.review || '').toLowerCase().includes(q) &&
+        !String(p.processedText || '').toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      filtered.push(p);
+      if (p.isCorrect) correct++;
+    }
+    return { filtered, correct };
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -105,11 +139,16 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
       setCorrectFiltered(0);
       setTotalAll(0);
       setTotalPages(1);
+      setUsingFallbackPreview(false);
       return;
     }
 
     let cancelled = false;
     setIsQuerying(true);
+
+    const previewRows = Array.isArray(artifact.evaluation?.previewPredictions)
+      ? artifact.evaluation.previewPredictions
+      : [];
 
     dataWorkerClient
       .queryPredictionsPage({
@@ -122,17 +161,45 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
       })
       .then((res) => {
         if (cancelled) return;
+        if (res.totalAll === 0 && previewRows.length > 0) {
+          const { filtered, correct } = filterLocalPreview(previewRows);
+          const tp = Math.max(1, Math.ceil(filtered.length / pageSize));
+          const safePage = Math.min(Math.max(1, page), tp);
+          const start = (safePage - 1) * pageSize;
+          setPagedRows(filtered.slice(start, start + pageSize));
+          setTotalFiltered(filtered.length);
+          setCorrectFiltered(correct);
+          setTotalAll(previewRows.length);
+          setTotalPages(tp);
+          setUsingFallbackPreview(true);
+          if (safePage !== page) setPage(safePage);
+          return;
+        }
         setPagedRows(res.rows);
         setTotalFiltered(res.totalFiltered);
         setCorrectFiltered(res.correctFiltered);
         setTotalAll(res.totalAll);
         setTotalPages(res.totalPages);
+        setUsingFallbackPreview(false);
         if (res.page !== page) {
           setPage(res.page);
         }
       })
       .catch((err) => {
+        if (cancelled) return;
         console.error('Query predictions page failed:', err);
+        if (previewRows.length > 0) {
+          const { filtered, correct } = filterLocalPreview(previewRows);
+          const tp = Math.max(1, Math.ceil(filtered.length / pageSize));
+          const safePage = Math.min(Math.max(1, page), tp);
+          const start = (safePage - 1) * pageSize;
+          setPagedRows(filtered.slice(start, start + pageSize));
+          setTotalFiltered(filtered.length);
+          setCorrectFiltered(correct);
+          setTotalAll(previewRows.length);
+          setTotalPages(tp);
+          setUsingFallbackPreview(true);
+        }
       })
       .finally(() => {
         if (!cancelled) setIsQuerying(false);
@@ -141,18 +208,50 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [artifact, page, pageSize, debouncedSearch, aspectFilter, sentimentFilter, statusFilter]);
+  }, [
+    artifact,
+    predictionsVersion,
+    page,
+    pageSize,
+    debouncedSearch,
+    aspectFilter,
+    sentimentFilter,
+    statusFilter,
+  ]);
 
   const handleExportCsv = async () => {
     if (!artifact || totalFiltered === 0 || isExporting) return;
     setIsExporting(true);
     try {
-      const { csvText } = await dataWorkerClient.exportPredictionsCsv({
-        search: debouncedSearch,
-        aspectFilter,
-        sentimentFilter,
-        statusFilter,
-      });
+      let csvText = '';
+      if (usingFallbackPreview) {
+        const previewRows = Array.isArray(artifact.evaluation?.previewPredictions)
+          ? artifact.evaluation.previewPredictions
+          : [];
+        const { filtered } = filterLocalPreview(previewRows);
+        const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const header = 'No,Review,Aspect,Actual_Sentiment,Predicted_Sentiment,Confidence,Status';
+        const body = filtered.map((p, i) =>
+          [
+            i + 1,
+            esc(p.review),
+            esc(p.aspect),
+            esc(p.actualSentiment),
+            esc(p.predictedSentiment),
+            Number(p.confidence ?? 0).toFixed(4),
+            p.isCorrect ? 'Correct' : 'Incorrect',
+          ].join(',')
+        );
+        csvText = '\uFEFF' + [header, ...body].join('\n');
+      } else {
+        const res = await dataWorkerClient.exportPredictionsCsv({
+          search: debouncedSearch,
+          aspectFilter,
+          sentimentFilter,
+          statusFilter,
+        });
+        csvText = res.csvText;
+      }
       const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -169,7 +268,7 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
     }
   };
 
-  if (!hasDataset) {
+  if (!hasDataset && !artifact) {
     return (
       <EmptyStatePanel
         variant="no-dataset"
@@ -186,14 +285,48 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
       <EmptyStatePanel
         variant="no-model"
         title="Hasil Klasifikasi Belum Tersedia"
-        description="Latih model ABSA-LSTM terlebih dahulu agar hasil prediksi pada testing dataset dapat ditampilkan dan diekspor ke CSV."
+        description="Latih model ABSA-LSTM terlebih dahulu atau muat model tersimpan dari Supabase agar hasil prediksi pada testing dataset dapat ditampilkan dan diekspor ke CSV."
         actionLabel="Buka Pemodelan & Training"
         onAction={onGoToModeling}
       />
     );
   }
 
-  const totalSamplesCount = totalAll > 0 ? totalAll : artifact.evaluation.totalSamples;
+  const safeAspects = Array.isArray(artifact.aspects) ? artifact.aspects : [];
+  const safeLabels = Array.isArray(artifact.labels) ? artifact.labels : [];
+  const reportedTestTotal = Number(artifact.evaluation?.totalSamples ?? artifact.testSize ?? 0);
+  const officialAccuracyRaw = Number(artifact.evaluation?.accuracy ?? 0);
+  const officialCorrect =
+    Number(artifact.evaluation?.correctCount ?? 0) > 0
+      ? Number(artifact.evaluation?.correctCount ?? 0)
+      : reportedTestTotal > 0
+        ? Math.round(reportedTestTotal * officialAccuracyRaw)
+        : 0;
+  const officialIncorrect =
+    Number(artifact.evaluation?.incorrectCount ?? 0) > 0 || officialCorrect > 0
+      ? Math.max(0, reportedTestTotal - officialCorrect)
+      : 0;
+  const officialAccuracy =
+    reportedTestTotal > 0 ? officialCorrect / reportedTestTotal : officialAccuracyRaw;
+
+  const isFiltered =
+    debouncedSearch.trim() !== '' ||
+    aspectFilter !== 'ALL' ||
+    sentimentFilter !== 'ALL' ||
+    statusFilter !== 'ALL';
+  const storedCount = totalAll;
+  const incorrectFiltered = Math.max(0, totalFiltered - correctFiltered);
+  const isIncompleteLegacyModel = reportedTestTotal > storedCount && storedCount > 0;
+  const sourceLabel =
+    predictionsSource === 'database'
+      ? 'Supabase DB'
+      : predictionsSource === 'storage'
+        ? 'Supabase Storage'
+        : predictionsSource === 'worker'
+          ? 'Sesi Training Aktif'
+          : predictionsSource === 'preview' || usingFallbackPreview
+            ? 'Pratinjau Model Lama'
+            : null;
 
   return (
     <div className="space-y-5">
@@ -204,13 +337,53 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
             <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
               Tabel Hasil Klasifikasi Testing Dataset
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Menampilkan {formatNumber(totalFiltered)} dari{' '}
-              {formatNumber(totalSamplesCount)} sampel uji ·{' '}
-              {formatNumber(correctFiltered)} benar (
-              {formatPercent(totalFiltered > 0 ? correctFiltered / totalFiltered : 0)})
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              {isIncompleteLegacyModel ? (
+                <>
+                  Total data uji model: {formatNumber(reportedTestTotal)} ·{' '}
+                  {formatNumber(officialCorrect)} benar ({formatPercent(officialAccuracy)}) ·{' '}
+                  {formatNumber(officialIncorrect)} salah
+                  {' — '}
+                  Menampilkan {formatNumber(totalFiltered)} dari {formatNumber(storedCount)} baris
+                  tersimpan
+                  {isFiltered
+                    ? ` (${formatNumber(correctFiltered)} benar / ${formatNumber(incorrectFiltered)} salah)`
+                    : ''}
+                </>
+              ) : (
+                <>
+                  Menampilkan {formatNumber(totalFiltered)} dari{' '}
+                  {formatNumber(storedCount > 0 ? storedCount : reportedTestTotal)} data uji
+                  {' · '}
+                  {formatNumber(isFiltered ? correctFiltered : totalFiltered > 0 ? correctFiltered : officialCorrect)}{' '}
+                  benar (
+                  {formatPercent(
+                    totalFiltered > 0 ? correctFiltered / totalFiltered : officialAccuracy
+                  )}
+                  )
+                  {' · '}
+                  {formatNumber(
+                    isFiltered
+                      ? incorrectFiltered
+                      : totalFiltered > 0
+                        ? incorrectFiltered
+                        : officialIncorrect
+                  )}{' '}
+                  salah
+                </>
+              )}
+              {sourceLabel && <span className="ml-2 text-slate-400 dark:text-slate-500">· {sourceLabel}</span>}
               {isQuerying && <span className="ml-2 text-blue-600 dark:text-blue-400">· Memfilter...</span>}
             </p>
+            {isIncompleteLegacyModel && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                Model lama ini baru menyimpan {formatNumber(storedCount)} baris pratinjau dari total{' '}
+                {formatNumber(reportedTestTotal)} data uji. Latih ulang atau simpan ulang setelah
+                menjalankan <span className="font-mono">supabase/schema.sql</span> terbaru agar
+                seluruh {formatNumber(reportedTestTotal)} baris otomatis tersimpan ke tabel{' '}
+                <span className="font-mono">model_predictions</span>.
+              </p>
+            )}
           </div>
 
           <button
@@ -249,8 +422,8 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
             aria-label="Filter Aspek"
             className="bg-slate-50 dark:bg-[#0B1120] border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
-            <option value="ALL">Semua Aspek ({artifact.aspects.length})</option>
-            {artifact.aspects.map((asp) => (
+            <option value="ALL">Semua Aspek ({safeAspects.length})</option>
+            {safeAspects.map((asp) => (
               <option key={asp} value={asp}>
                 {asp}
               </option>
@@ -267,7 +440,7 @@ export const ResultsTableView: React.FC<ResultsTableViewProps> = React.memo(({
             className="bg-slate-50 dark:bg-[#0B1120] border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             <option value="ALL">Semua Sentimen</option>
-            {artifact.labels.map((lbl) => (
+            {safeLabels.map((lbl) => (
               <option key={lbl} value={lbl}>
                 Sentimen: {lbl}
               </option>

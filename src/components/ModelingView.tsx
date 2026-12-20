@@ -1092,17 +1092,19 @@ const LiveTrainingMonitor = React.memo<{
         <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">Training Loss</div>
           <div className="text-lg font-mono tabular-nums font-semibold text-amber-600 dark:text-amber-400 mt-1">
-            {latestEpoch
-              ? latestEpoch.loss.toFixed(4)
-              : isTraining && batchProgress
-                ? batchProgress.loss.toFixed(4)
+            {latestEpoch && Number.isFinite(Number(latestEpoch.loss))
+              ? Number(latestEpoch.loss).toFixed(4)
+              : isTraining && batchProgress && Number.isFinite(Number(batchProgress.loss))
+                ? Number(batchProgress.loss).toFixed(4)
                 : '-'}
           </div>
         </div>
         <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">Validation Loss</div>
           <div className="text-lg font-mono tabular-nums font-semibold text-rose-600 dark:text-rose-400 mt-1">
-            {latestEpoch ? latestEpoch.valLoss.toFixed(4) : '-'}
+            {latestEpoch && Number.isFinite(Number(latestEpoch.valLoss))
+              ? Number(latestEpoch.valLoss).toFixed(4)
+              : '-'}
           </div>
         </div>
         <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B1120] border border-slate-200 dark:border-slate-800 col-span-2 sm:col-span-1">
@@ -1131,7 +1133,7 @@ const LiveTrainingMonitor = React.memo<{
             </span>
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="w-3.5 h-3.5" />
-              RAM Server: {activeBackendJob.memoryRssMb.toFixed(0)} MB (bebas {activeBackendJob.memoryFreeMb.toFixed(0)} MB)
+              RAM Server: {Number(activeBackendJob.memoryRssMb ?? 0).toFixed(0)} MB (bebas {Number(activeBackendJob.memoryFreeMb ?? 0).toFixed(0)} MB)
             </span>
             <span>
               Checkpoint: {activeBackendJob.lastCheckpointEpoch ? `Epoch ${activeBackendJob.lastCheckpointEpoch}` : 'Belum ada'}
@@ -1565,8 +1567,8 @@ export const ModelingView: React.FC<ModelingViewProps> = React.memo(({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono text-slate-600 dark:text-slate-400">
-            <span>{backendCapabilities.cpuCount} CPU</span>
-            <span>RAM bebas {backendCapabilities.freeMemMb.toFixed(0)} / {backendCapabilities.totalMemMb.toFixed(0)} MB</span>
+            <span>{backendCapabilities.cpuCount ?? 1} CPU</span>
+            <span>RAM bebas {Number(backendCapabilities.freeMemMb ?? 0).toFixed(0)} / {Number(backendCapabilities.totalMemMb ?? 0).toFixed(0)} MB</span>
             <span>Supabase: {backendCapabilities.supabaseConfigured ? backendCapabilities.supabaseKeyMode : 'off'}</span>
           </div>
         </section>
